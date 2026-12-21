@@ -1,0 +1,381 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- INVCIPHER undoes CIPHER: each step of a round has its inverse, and the round keys cancel out.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.aes_core.crate.proofs.Bytes use byte-small
+from Rattle.aes_core.crate.proofs.Columns use xtimes-small
+from Rattle.aes_core.specs.Lemmas.Keys use round_key-is
+from Rattle.aes_core.specs.Lemmas.Products use sorted, xtimes-xor
+from Rattle.aes_core.specs.Lemmas.Tables use all_below, each_below
+from Rattle.aes_core.crate.proofs.State use cipher-keys
+from Rattle.aes_core.specs.Fips use
+    Block, affine_bit, cipher, from_bits, inv_cipher, inv_mix_columns, inv_rounds, inv_sbox, inv_shift_rows,
+    inv_sub_bytes, inverse, mix_columns, mul, place, power, round_key, rounds, sbox, sboxes, shift_rows, sub_bytes, sum,
+    times, xtimes
+from Rattle.aes_core.specs.Internal use byte, words
+from native.Bits use bit_xor-lt-two-pow, bit_xor-zero, bit_xor_cancel_right, zero-bit_xor
+from native.Bool use eqb
+from native.List use get_elem?, get_or, length, length-map, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists of 16 bytes
+
+pub record Small (s : List ℕ) : Type 0 where
+  pub each : (i : ℕ) → get_or s i 0 < 2 ^ 8
+
+abbrev pub Fine : List ℕ → Type 0
+Fine s = (length s ≡ 16) × Small s
+
+-- A list is its items, spelled out.
+
+spell : ℕ → (ℕ → ℕ) → List ℕ
+spell zero f = []
+spell (suc n) f = f 0 ∷ spell n (λ i. f (suc i))
+
+spelled : (n : ℕ) (s : List ℕ) → length s ≡ n → s ≡ spell n (λ i. get_or s i 0)
+unfolding spell
+spelled zero [] long = refl
+spelled zero (x ∷ s) long = absurd omega
+spelled (suc n) [] long = absurd omega
+spelled (suc n) (x ∷ s) long = ap (λ r. x ∷ r) (spelled n s omega)
+
+-- To prove a claim about 16 bytes, prove it for a list of 16 variables.
+for-bytes : (P : List ℕ → Type 0) → ((f : ℕ → ℕ) → ((i : ℕ) → f i < 2 ^ 8) → P (spell 16 f)) →
+    (s : List ℕ) → Fine s → P s
+for-bytes P claim s fine = subst P (sym (spelled 16 s fine.0)) (claim (λ i. get_or s i 0) (fine.1.each))
+
+none : Small []
+none = record { each = λ i. omega }
+
+more : {x : ℕ} {s : List ℕ} → x < 2 ^ 8 → Small s → Small (x ∷ s)
+more {x = x} {s = s} p q = record { each = each }
+  where
+    each : (i : ℕ) → get_or (x ∷ s) i 0 < 2 ^ 8
+    each zero = p
+    each (suc i) = q.each i
+
+rest-small : {x : ℕ} {s : List ℕ} → Small (x ∷ s) → Small s
+rest-small p = record { each = λ i. p.each (suc i) }
+
+-- ---- Products
+
+times-small : (n c b : ℕ) → b < 2 ^ 8 → times n c b < 2 ^ 8
+unfolding times
+times-small zero c b small = omega
+times-small (suc n) c b small =
+    bit_xor-lt-two-pow 8 _ _ (either (eqb (c % 2) 1)) (times-small n (c / 2) (xtimes b) (xtimes-small b small))
+  where
+    either : (t : Bool) → cond t b 0 < 2 ^ 8
+    either true = small
+    either false = omega
+
+regroup : (a b c d : ℕ) → bit_xor (bit_xor a b) (bit_xor c d) ≡ bit_xor (bit_xor a c) (bit_xor b d)
+regroup a b c d = simp sorted
+
+times-xor : (n c a b : ℕ) → a < 2 ^ 8 → b < 2 ^ 8 → times n c (bit_xor a b) ≡ bit_xor (times n c a) (times n c b)
+unfolding times
+times-xor zero c a b p q = refl
+times-xor (suc n) c a b p q =
+    ap₂ bit_xor (part (eqb (c % 2) 1))
+      (ap (times n (c / 2)) (xtimes-xor a b p q)
+      ∙ times-xor n (c / 2) (xtimes a) (xtimes b) (xtimes-small a p) (xtimes-small b q))
+    ∙ regroup _ _ _ _
+  where
+    part : (t : Bool) → cond t (bit_xor a b) 0 ≡ bit_xor (cond t a 0) (cond t b 0)
+    part true = refl
+    part false = refl
+
+-- A row of a matrix, times a column.
+abbrev across : (m0 m1 m2 m3 a b c d : ℕ) → ℕ
+across m0 m1 m2 m3 a b c d = bit_xor (bit_xor (bit_xor (mul m0 a) (mul m1 b)) (mul m2 c)) (mul m3 d)
+
+across-small : (m0 m1 m2 m3 a b c d : ℕ) → a < 2 ^ 8 → b < 2 ^ 8 → c < 2 ^ 8 → d < 2 ^ 8 →
+    across m0 m1 m2 m3 a b c d < 2 ^ 8
+across-small m0 m1 m2 m3 a b c d p q r s =
+    let t : (m x : ℕ) → x < 2 ^ 8 → mul m x < 2 ^ 8 = λ m x. times-small 8 m x in
+      bit_xor-lt-two-pow 8 _ _
+        (bit_xor-lt-two-pow 8 _ _ (bit_xor-lt-two-pow 8 _ _ (t m0 a p) (t m1 b q)) (t m2 c r)) (t m3 d s)
+
+-- m • (n0 • a + n1 • b + n2 • c + n3 • d)
+inside : (m n0 n1 n2 n3 a b c d : ℕ) → a < 2 ^ 8 → b < 2 ^ 8 → c < 2 ^ 8 → d < 2 ^ 8 →
+    mul m (across n0 n1 n2 n3 a b c d)
+      ≡ bit_xor (bit_xor (bit_xor (mul m (mul n0 a)) (mul m (mul n1 b))) (mul m (mul n2 c))) (mul m (mul n3 d))
+inside m n0 n1 n2 n3 a b c d p q r s =
+    let t : (k x : ℕ) → x < 2 ^ 8 → mul k x < 2 ^ 8 = λ k x. times-small 8 k x in
+    let two : bit_xor (mul n0 a) (mul n1 b) < 2 ^ 8 = bit_xor-lt-two-pow 8 _ _ (t n0 a p) (t n1 b q) in
+      times-xor 8 m _ (mul n3 d) (bit_xor-lt-two-pow 8 _ _ two (t n2 c r)) (t n3 d s)
+      ∙ ap (λ x. bit_xor x (mul m (mul n3 d)))
+          (times-xor 8 m _ (mul n2 c) two (t n2 c r)
+          ∙ ap (λ x. bit_xor x (mul m (mul n2 c))) (times-xor 8 m (mul n0 a) (mul n1 b) (t n0 a p) (t n1 b q)))
+
+-- Sums of four rows can be taken column by column.
+turned : (a b c d e f g h i j k l m n o p : ℕ) →
+    bit_xor
+        (bit_xor
+          (bit_xor (bit_xor (bit_xor (bit_xor a b) c) d) (bit_xor (bit_xor (bit_xor e f) g) h))
+          (bit_xor (bit_xor (bit_xor i j) k) l))
+        (bit_xor (bit_xor (bit_xor m n) o) p)
+      ≡ bit_xor
+          (bit_xor
+            (bit_xor (bit_xor (bit_xor (bit_xor a e) i) m) (bit_xor (bit_xor (bit_xor b f) j) n))
+            (bit_xor (bit_xor (bit_xor c g) k) o))
+          (bit_xor (bit_xor (bit_xor d h) l) p)
+turned a b c d e f g h i j k l m n o p = simp sorted
+
+-- ---- The product of the two matrices, entry by entry, checked on each byte
+
+abbrev entry : (m0 m1 m2 m3 n0 n1 n2 n3 x : ℕ) → ℕ
+entry m0 m1 m2 m3 n0 n1 n2 n3 x = across m0 m1 m2 m3 (mul n0 x) (mul n1 x) (mul n2 x) (mul n3 x)
+
+-- One row of the inverse matrix, against the four columns 2113, 3211, 1321 and 1132 of the matrix.
+row-undone : (m0 m1 m2 m3 : ℕ) (e0 e1 e2 e3 : ℕ → ℕ) →
+    all_below 256 (entry m0 m1 m2 m3 2 1 1 3) e0 ≡ true → all_below 256 (entry m0 m1 m2 m3 3 2 1 1) e1 ≡ true →
+    all_below 256 (entry m0 m1 m2 m3 1 3 2 1) e2 ≡ true → all_below 256 (entry m0 m1 m2 m3 1 1 3 2) e3 ≡ true →
+    (a b c d : ℕ) → a < 2 ^ 8 → b < 2 ^ 8 → c < 2 ^ 8 → d < 2 ^ 8 →
+    across m0 m1 m2 m3 (across 2 3 1 1 a b c d) (across 1 2 3 1 a b c d) (across 1 1 2 3 a b c d)
+        (across 3 1 1 2 a b c d)
+      ≡ bit_xor (bit_xor (bit_xor (e0 a) (e1 b)) (e2 c)) (e3 d)
+row-undone m0 m1 m2 m3 e0 e1 e2 e3 h0 h1 h2 h3 a b c d p q r s =
+    ap₂ bit_xor
+      (ap₂ bit_xor
+        (ap₂ bit_xor (inside m0 2 3 1 1 a b c d p q r s) (inside m1 1 2 3 1 a b c d p q r s))
+        (inside m2 1 1 2 3 a b c d p q r s))
+      (inside m3 3 1 1 2 a b c d p q r s)
+    ∙ turned _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+    ∙ ap₂ bit_xor
+        (ap₂ bit_xor
+          (ap₂ bit_xor (each_below 256 _ e0 h0 a p) (each_below 256 _ e1 h1 b q))
+          (each_below 256 _ e2 h2 c r))
+        (each_below 256 _ e3 h3 d s)
+
+abbrev it : ℕ → ℕ
+it x = x
+
+abbrev gone : ℕ → ℕ
+gone _ = 0
+
+undone0 : (a b c d : ℕ) → a < 2 ^ 8 → b < 2 ^ 8 → c < 2 ^ 8 → d < 2 ^ 8 →
+    across 14 11 13 9 (across 2 3 1 1 a b c d) (across 1 2 3 1 a b c d) (across 1 1 2 3 a b c d)
+      (across 3 1 1 2 a b c d) ≡ a
+unfolding all_below times xtimes
+undone0 a b c d p q r s =
+    row-undone 14 11 13 9 it gone gone gone refl refl refl refl a b c d p q r s ∙ simp (bit_xor-zero)
+
+undone1 : (a b c d : ℕ) → a < 2 ^ 8 → b < 2 ^ 8 → c < 2 ^ 8 → d < 2 ^ 8 →
+    across 9 14 11 13 (across 2 3 1 1 a b c d) (across 1 2 3 1 a b c d) (across 1 1 2 3 a b c d)
+      (across 3 1 1 2 a b c d) ≡ b
+unfolding all_below times xtimes
+undone1 a b c d p q r s =
+    row-undone 9 14 11 13 gone it gone gone refl refl refl refl a b c d p q r s ∙ simp (bit_xor-zero, zero-bit_xor)
+
+undone2 : (a b c d : ℕ) → a < 2 ^ 8 → b < 2 ^ 8 → c < 2 ^ 8 → d < 2 ^ 8 →
+    across 13 9 14 11 (across 2 3 1 1 a b c d) (across 1 2 3 1 a b c d) (across 1 1 2 3 a b c d)
+      (across 3 1 1 2 a b c d) ≡ c
+unfolding all_below times xtimes
+undone2 a b c d p q r s =
+    row-undone 13 9 14 11 gone gone it gone refl refl refl refl a b c d p q r s ∙ simp (bit_xor-zero, zero-bit_xor)
+
+undone3 : (a b c d : ℕ) → a < 2 ^ 8 → b < 2 ^ 8 → c < 2 ^ 8 → d < 2 ^ 8 →
+    across 11 13 9 14 (across 2 3 1 1 a b c d) (across 1 2 3 1 a b c d) (across 1 1 2 3 a b c d)
+      (across 3 1 1 2 a b c d) ≡ d
+unfolding all_below times xtimes
+undone3 a b c d p q r s =
+    row-undone 11 13 9 14 gone gone gone it refl refl refl refl a b c d p q r s ∙ simp (bit_xor-zero, zero-bit_xor)
+
+same-column : {a b c d e f g h : ℕ} {s t : List ℕ} → a ≡ e → b ≡ f → c ≡ g → d ≡ h → s ≡ t →
+    a ∷ b ∷ c ∷ d ∷ s ≡ e ∷ f ∷ g ∷ h ∷ t
+same-column p q r s t = ap₂ ◌∷◌ p (ap₂ ◌∷◌ q (ap₂ ◌∷◌ r (ap₂ ◌∷◌ s t)))
+
+-- ---- The steps of a round
+
+unmixed : (s : List ℕ) → Fine s → inv_mix_columns (mix_columns s) ≡ s
+unfolding inv_mix_columns mix_columns spell
+unmixed = for-bytes (λ s. inv_mix_columns (mix_columns s) ≡ s) (λ f p.
+    same-column (undone0 (f 0) (f 1) (f 2) (f 3) (p 0) (p 1) (p 2) (p 3))
+      (undone1 (f 0) (f 1) (f 2) (f 3) (p 0) (p 1) (p 2) (p 3))
+      (undone2 (f 0) (f 1) (f 2) (f 3) (p 0) (p 1) (p 2) (p 3))
+      (undone3 (f 0) (f 1) (f 2) (f 3) (p 0) (p 1) (p 2) (p 3))
+      (same-column (undone0 (f 4) (f 5) (f 6) (f 7) (p 4) (p 5) (p 6) (p 7))
+        (undone1 (f 4) (f 5) (f 6) (f 7) (p 4) (p 5) (p 6) (p 7))
+        (undone2 (f 4) (f 5) (f 6) (f 7) (p 4) (p 5) (p 6) (p 7))
+        (undone3 (f 4) (f 5) (f 6) (f 7) (p 4) (p 5) (p 6) (p 7))
+        (same-column (undone0 (f 8) (f 9) (f 10) (f 11) (p 8) (p 9) (p 10) (p 11))
+          (undone1 (f 8) (f 9) (f 10) (f 11) (p 8) (p 9) (p 10) (p 11))
+          (undone2 (f 8) (f 9) (f 10) (f 11) (p 8) (p 9) (p 10) (p 11))
+          (undone3 (f 8) (f 9) (f 10) (f 11) (p 8) (p 9) (p 10) (p 11))
+          (same-column (undone0 (f 12) (f 13) (f 14) (f 15) (p 12) (p 13) (p 14) (p 15))
+            (undone1 (f 12) (f 13) (f 14) (f 15) (p 12) (p 13) (p 14) (p 15))
+            (undone2 (f 12) (f 13) (f 14) (f 15) (p 12) (p 13) (p 14) (p 15))
+            (undone3 (f 12) (f 13) (f 14) (f 15) (p 12) (p 13) (p 14) (p 15)) refl))))
+
+unshifted : (s : List ℕ) → Fine s → inv_shift_rows (shift_rows s) ≡ s
+unfolding inv_shift_rows shift_rows spell
+unshifted = for-bytes (λ s. inv_shift_rows (shift_rows s) ≡ s) (λ f small. refl)
+
+from_bits-small : (n : ℕ) (f : ℕ → ℕ) → ((i : ℕ) → f i < 2) → from_bits n f < 2 ^ n
+unfolding from_bits
+from_bits-small zero f p = omega
+from_bits-small (suc n) f p =
+    let before : from_bits n f < 2 ^ n = from_bits-small n f p in
+    let digit : (f n ≡ 0) ⊎ (f n ≡ 1) = omega (p n) in
+      elim digit [
+        | inl is ↦ omega (before, ap (λ d. 2 ^ n * d) is)
+        | inr is ↦ omega (before, ap (λ d. 2 ^ n * d) is)
+      ]
+
+sbox-small : (b : ℕ) → sbox b < 2 ^ 8
+unfolding from_bits sbox
+sbox-small b = from_bits-small 8 (affine_bit (inverse b)) (λ i. omega)
+
+unsubbed-byte : (b : ℕ) → b < 2 ^ 8 → inv_sbox (sbox b) ≡ b
+unfolding all_below from_bits inv_sbox place power sbox sboxes times xtimes
+unsubbed-byte = each_below 256 (λ b. inv_sbox (sbox b)) (λ b. b) refl
+
+unsubbed : (s : List ℕ) → Fine s → inv_sub_bytes (sub_bytes s) ≡ s
+unfolding spell
+unsubbed = for-bytes (λ s. inv_sub_bytes (sub_bytes s) ≡ s) (λ f p.
+    let u : (i : ℕ) → inv_sbox (sbox (f i)) ≡ f i = λ i. unsubbed-byte (f i) (p i) in
+      same-column (u 0) (u 1) (u 2) (u 3)
+        (same-column (u 4) (u 5) (u 6) (u 7)
+          (same-column (u 8) (u 9) (u 10) (u 11) (same-column (u 12) (u 13) (u 14) (u 15) refl))))
+
+-- Adding a round key twice leaves the state.
+uncovered : (s k : List ℕ) → length s ≡ length k → sum (sum s k) k ≡ s
+unfolding sum
+uncovered [] [] h = refl
+uncovered [] (y ∷ k) h = absurd omega
+uncovered (x ∷ s) [] h = absurd omega
+uncovered (x ∷ s) (y ∷ k) h = ap₂ ◌∷◌ (bit_xor_cancel_right x y) (uncovered s k omega)
+
+-- ---- Each step gives 16 bytes
+
+sum-fine : (s k : List ℕ) → Fine s → Fine k → Fine (sum s k)
+unfolding sum
+sum-fine s k fs fk = (long s k fs.0 fk.0, small s k fs.1 fk.1)
+  where
+    long : (s k : List ℕ) {n : ℕ} → length s ≡ n → length k ≡ n → length (sum s k) ≡ n
+    long [] [] p q = p
+    long [] (y ∷ k) p q = absurd omega
+    long (x ∷ s) [] p q = absurd omega
+    long (x ∷ s) (y ∷ k) {n = zero} p q = absurd omega
+    long (x ∷ s) (y ∷ k) {n = suc n} p q = ap suc (long s k {n = n} omega omega)
+    small : (s k : List ℕ) → Small s → Small k → Small (sum s k)
+    small [] _ p q = none
+    small (x ∷ s) [] p q = none
+    small (x ∷ s) (y ∷ k) p q =
+        more (bit_xor-lt-two-pow 8 x y (p.each 0) (q.each 0)) (small s k (rest-small p) (rest-small q))
+
+subbed-fine : (s : List ℕ) → length s ≡ 16 → Fine (sub_bytes s)
+subbed-fine s long = (length-map s sbox ∙ long, small s)
+  where
+    small : (s : List ℕ) → Small (sub_bytes s)
+    small [] = none
+    small (x ∷ s) = more (sbox-small x) (small s)
+
+shifted-fine : (s : List ℕ) → Fine s → Fine (shift_rows s)
+unfolding shift_rows spell
+shifted-fine = for-bytes (λ s. Fine (shift_rows s)) (λ f p.
+    (refl,
+      more (p 0) (more (p 5) (more (p 10) (more (p 15)
+        (more (p 4) (more (p 9) (more (p 14) (more (p 3)
+          (more (p 8) (more (p 13) (more (p 2) (more (p 7)
+            (more (p 12) (more (p 1) (more (p 6) (more (p 11) none)))))))))))))))))
+
+mixed-fine : (s : List ℕ) → Fine s → Fine (mix_columns s)
+unfolding mix_columns spell
+mixed-fine = for-bytes (λ s. Fine (mix_columns s)) (λ f p.
+    let column : (i : ℕ) (t : List ℕ) → Small t →
+        Small
+          (across 2 3 1 1 (f i) (f (i + 1)) (f (i + 2)) (f (i + 3))
+            ∷ across 1 2 3 1 (f i) (f (i + 1)) (f (i + 2)) (f (i + 3))
+            ∷ across 1 1 2 3 (f i) (f (i + 1)) (f (i + 2)) (f (i + 3))
+            ∷ across 3 1 1 2 (f i) (f (i + 1)) (f (i + 2)) (f (i + 3)) ∷ t) =
+      λ i t q.
+        let e : (m0 m1 m2 m3 : ℕ) → across m0 m1 m2 m3 (f i) (f (i + 1)) (f (i + 2)) (f (i + 3)) < 2 ^ 8 =
+          λ m0 m1 m2 m3. across-small m0 m1 m2 m3 _ _ _ _ (p i) (p (i + 1)) (p (i + 2)) (p (i + 3)) in
+          more (e 2 3 1 1) (more (e 1 2 3 1) (more (e 1 1 2 3) (more (e 3 1 1 2) q))) in
+      (refl, column 0 _ (column 4 _ (column 8 _ (column 12 _ none)))))
+
+-- ---- The whole cipher
+
+abbrev Keyed : List (List ℕ) → ℕ → Type 0
+Keyed w nr = (r : ℕ) → r ≤ nr → Fine (round_key w r)
+
+rounds-fine : (w : List (List ℕ)) (nr n : ℕ) (input : List ℕ) → Keyed w nr → n ≤ nr → Fine input →
+    Fine (rounds w n input)
+unfolding rounds
+rounds-fine w nr zero input keyed below fine = sum-fine input _ fine (keyed 0 omega)
+rounds-fine w nr (suc n) input keyed below fine =
+    let before : Fine (rounds w n input) = rounds-fine w nr n input keyed omega fine in
+      sum-fine _ _ (mixed-fine _ (shifted-fine _ (subbed-fine _ before.0))) (keyed (suc n) below)
+
+-- ShiftRows and SubBytes are undone together.
+back : (s : List ℕ) → Fine s → inv_sub_bytes (inv_shift_rows (shift_rows (sub_bytes s))) ≡ s
+back s fine = ap inv_sub_bytes (unshifted (sub_bytes s) (subbed-fine s fine.0)) ∙ unsubbed s fine
+
+-- A round key and the mixed columns come off.
+one-back : (w : List (List ℕ)) (nr m : ℕ) (input : List ℕ) → Keyed w nr → Fine input → suc m ≤ nr →
+    inv_mix_columns (sum (rounds w (suc m) input) (round_key w (suc m)))
+      ≡ shift_rows (sub_bytes (rounds w m input))
+unfolding rounds
+one-back w nr m input keyed fine below =
+    let state : Fine (rounds w m input) = rounds-fine w nr m input keyed omega fine in
+    let t : Fine (shift_rows (sub_bytes (rounds w m input))) = shifted-fine _ (subbed-fine _ state.0) in
+      ap inv_mix_columns (uncovered _ _ ((mixed-fine _ t).0 ∙ sym ((keyed (suc m) below).0))) ∙ unmixed _ t
+
+-- After n rounds back, m rounds are left.
+halfway : (w : List (List ℕ)) (nr n m : ℕ) (input : List ℕ) → Keyed w nr → Fine input → n + suc m ≡ nr →
+    inv_rounds nr w n (cipher nr w input) ≡ shift_rows (sub_bytes (rounds w m input))
+unfolding cipher inv_rounds
+halfway w nr zero m input keyed fine left =
+    let state : Fine (rounds w m input) = rounds-fine w nr m input keyed omega fine in
+    let t : Fine (shift_rows (sub_bytes (rounds w m input))) = shifted-fine _ (subbed-fine _ state.0) in
+    let at : nr - 1 ≡ m = omega in
+      ap (λ i. sum (sum (shift_rows (sub_bytes (rounds w i input))) (round_key w nr)) (round_key w nr)) at
+      ∙ uncovered _ _ (t.0 ∙ sym ((keyed nr omega).0))
+halfway w nr (suc n) m input keyed fine left =
+    let at : nr - suc n ≡ suc m = omega in
+    let before : _ ≡ _ = halfway w nr n (suc m) input keyed fine omega in
+    let here : Fine (rounds w (suc m) input) = rounds-fine w nr (suc m) input keyed omega fine in
+      ap₂ (λ s r. inv_mix_columns (sum (inv_sub_bytes (inv_shift_rows s)) (round_key w r))) before at
+      ∙ ap (λ s. inv_mix_columns (sum s (round_key w (suc m)))) (back _ here)
+      ∙ one-back w nr m input keyed fine omega
+
+pub inv_cipher-undoes : (w : List (List ℕ)) (nr : ℕ) (input : List ℕ) → Keyed w nr → Fine input → 1 ≤ nr →
+    inv_cipher nr w (cipher nr w input) ≡ input
+unfolding inv_cipher rounds
+inv_cipher-undoes w nr input keyed fine least =
+    ap (λ s. sum (inv_sub_bytes (inv_shift_rows s)) (round_key w 0))
+      (halfway w nr (nr - 1) 0 input keyed fine omega)
+    ∙ ap (λ s. sum s (round_key w 0)) (back _ (rounds-fine w nr 0 input keyed omega fine))
+    ∙ uncovered input _ (fine.0 ∙ sym ((keyed 0 omega).0))
+
+-- Round keys that are read from words of 64 bits are bytes.
+pub keyed-words : (l : List ℕ) (nr : ℕ) → 2 * (nr + 1) ≤ length l → Keyed (words l) nr
+keyed-words l nr fits r below =
+    let a : ℕ = get_or l (2 * r) 0 in
+    let b : ℕ = get_or l (2 * r + 1) 0 in
+    let p : (j w : ℕ) → byte j w < 2 ^ 8 = byte-small in
+    let eight : (w : ℕ) (t : List ℕ) → Small t →
+        Small (byte 0 w ∷ byte 1 w ∷ byte 2 w ∷ byte 3 w ∷ byte 4 w ∷ byte 5 w ∷ byte 6 w ∷ byte 7 w ∷ t) =
+      λ w t q.
+        more (p 0 w) (more (p 1 w) (more (p 2 w) (more (p 3 w)
+          (more (p 4 w) (more (p 5 w) (more (p 6 w) (more (p 7 w) q))))))) in
+      subst Fine (sym (round_key-is l r omega)) (refl, eight a _ (eight b _ none))
+
+each-small : (s : List ℕ) → ((i x : ℕ) → get_elem? s i ≡ some x → x < 2 ^ 8) → Small s
+each-small [] p = none
+each-small (x ∷ s) p = more (p 0 x refl) (each-small s (λ i. p (suc i)))
+
+-- What AES_decrypt needs. Only the round keys that the rounds use are known to be the schedule's.
+pub given-back : (l p : List ℕ) (nr : ℕ) (v : List (List ℕ)) → Block p → 1 ≤ nr → 2 * (nr + 1) ≤ length l →
+    words (take (2 * (nr + 1)) l) ≡ v → inv_cipher nr (words l) (cipher nr v p) ≡ p
+given-back l p nr v block least fits is =
+    ap (inv_cipher nr (words l)) (ap (λ w. cipher nr w p) (sym is) ∙ sym (cipher-keys l p nr fits))
+    ∙ inv_cipher-undoes (words l) nr p (keyed-words l nr fits) (block.0, each-small p block.1) least

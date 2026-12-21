@@ -1,0 +1,16 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod address;
+mod beacon;
+mod record;
+mod text;
+
+pub use address::{Address, Endpoint};
+pub use beacon::{ForkId, count, fork_id, has_bit, next_fork_digest};
+pub use record::{Builder, EnrError, MOST_BYTES, NodeId, Record, node_id};
+pub use text::{from_base64, to_base64};

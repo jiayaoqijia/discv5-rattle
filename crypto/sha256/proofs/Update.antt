@@ -1,0 +1,125 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Lemmas on `SHA256_Update` for a piece that fills the buffer, and on `SHA256_Final`.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.sha256.crate.proofs.Chain use finishes, hash-held, holds-hashed, paste-fills, paste-front
+from Rattle.sha256.crate.proofs.Final use fills-one, fills-two, last-is, length_block-is
+from Rattle.sha256.specs.Fips use bytes_of, digest, hash, padding, zeros
+from Rattle.sha256.specs.Internal use Holds, paste
+from native.List use
+    drop, drop-drop, length, length-append, length-drop, length-take_of_le, replicate, set, take,
+    take-append-drop
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- What two splits and a copy leave of a buffer.
+pub put-is : (old source new a a2 b b2 c2 d d2 : List ℕ) (at size : ℕ) → size ≡ length source →
+    a ≡ take at old → b ≡ drop at old → new ≡ a2 ++ b2 → a2 ≡ a → d ≡ drop size b → b2 ≡ c2 ++ d2 →
+    c2 ≡ source → d2 ≡ d → new ≡ paste at old source
+put-is old source new a a2 b b2 c2 d d2 at size is_size is_a is_b is_new is_a2 is_d is_b2 is_c2 is_d2 =
+    let rest : drop size b ≡ drop (at + length source) old =
+      ap (drop size) is_b ∙ drop-drop size at old ∙ ap (λ n. drop (at + n) old) is_size in cc
+
+-- The last piece of a message goes to the start of the buffer.
+tail-kept : (old rest tail kept : List ℕ) (count : ℕ) → count ≡ length rest / 64 →
+    tail ≡ drop (64 * count) rest → kept ≡ paste 0 old tail →
+    take (length rest % 64) kept ≡ drop (64 * (length rest / 64)) rest
+tail-kept old rest tail kept count is_count is_tail is_kept =
+    let size : length tail ≡ length rest % 64 =
+      ap length is_tail ∙ length-drop (64 * count) rest ∙ omega in
+    let at : length rest % 64 ≡ 0 + length tail = omega size in
+      ap (λ n. take n kept) at
+      ∙ ap (take (0 + length tail)) is_kept
+      ∙ paste-front 0 old tail omega
+      ∙ is_tail
+      ∙ ap (λ n. drop (64 * n) rest) is_count
+
+tail-size : (rest tail : List ℕ) (count : ℕ) → count ≡ length rest / 64 →
+    tail ≡ drop (64 * count) rest → length tail ≡ length rest % 64
+tail-size rest tail count is_count is_tail =
+    ap length is_tail ∙ length-drop (64 * count) rest ∙ omega
+
+-- The buffer is empty, so the message so far is whole blocks.
+pub update-empty :
+    (iv m h kept piece h2 old tail kept2 : List ℕ) (num len count num2 len2 : ℕ) →
+    Holds iv m h kept num len → num ≡ 0 → count ≡ length piece / 64 → h2 ≡ hash h piece count →
+    tail ≡ drop (64 * count) piece → kept2 ≡ paste 0 old tail → num2 ≡ length tail →
+    len2 ≡ (len + length piece) % 2 ^ 64 → Holds iv (m ++ piece) h2 kept2 num2 len2
+update-empty iv m h kept piece h2 old tail kept2 num len count num2 len2 held empty is_count is_h2
+    is_tail is_kept2 is_num2 is_len2 =
+    let whole_blocks : length m ≡ 64 * (length m / 64) = omega (held.count, empty) in
+    let chained : h2 ≡ hash (hash iv m (length m / 64)) piece (length piece / 64) =
+      is_h2 ∙ ap (λ s. hash s piece count) held.hashed
+      ∙ ap (hash (hash iv m (length m / 64)) piece) is_count in
+      rw (is_num2 ∙ tail-size piece tail count is_count is_tail)
+        (holds-hashed iv m h2 kept2 piece (length m / 64) len2 whole_blocks chained
+          (tail-kept old piece tail kept2 count is_count is_tail is_kept2)
+          (omega (held.total, is_len2)))
+
+-- The start of the piece fills the buffer, whose block is hashed first.
+pub update-filled :
+    (iv m h kept piece first rest kept1 h1 h2 old tail kept2 : List ℕ)
+    (num len count num2 len2 : ℕ) → Holds iv m h kept num len → length kept ≡ 64 → num < 64 →
+    64 - num ≤ length piece → first ≡ take (64 - num) piece → rest ≡ drop (64 - num) piece →
+    kept1 ≡ paste num kept first → h1 ≡ hash h kept1 1 → count ≡ length rest / 64 →
+    h2 ≡ hash h1 rest count → tail ≡ drop (64 * count) rest → kept2 ≡ paste 0 old tail →
+    num2 ≡ length tail → len2 ≡ (len + length piece) % 2 ^ 64 →
+    Holds iv (m ++ piece) h2 kept2 num2 len2
+update-filled iv m h kept piece first rest kept1 h1 h2 old tail kept2 num len count num2 len2 held
+    room below enough is_first is_rest is_kept1 is_h1 is_count is_h2 is_tail is_kept2 is_num2 is_len2 =
+    let size_first : length first ≡ 64 - num =
+      ap length is_first ∙ length-take_of_le (64 - num) piece enough in
+    let size_rest : length rest ≡ length piece - (64 - num) =
+      ap length is_rest ∙ length-drop (64 - num) piece in
+    let size : length (m ++ first) ≡ length m + length first = length-append m first in
+    let whole_blocks : length (m ++ first) ≡ 64 * (length m / 64 + 1) =
+      omega (size, size_first, held.count) in
+    let block : kept1 ≡ take num kept ++ first =
+      is_kept1 ∙ paste-fills num kept first (omega room) (omega (size_first, room)) in
+    let once : h1 ≡ hash iv (m ++ first) (length m / 64 + 1) =
+      is_h1 ∙ ap (λ l. hash h l 1) block ∙ hash-held iv m h kept first num len 1 held in
+    let chained : h2 ≡ hash (hash iv (m ++ first) (length m / 64 + 1)) rest (length rest / 64) =
+      is_h2 ∙ ap (λ s. hash s rest count) once
+      ∙ ap (hash (hash iv (m ++ first) (length m / 64 + 1)) rest) is_count in
+    let all : (m ++ first) ++ rest ≡ m ++ piece =
+      append_assoc m first rest
+      ∙ ap (λ l. m ++ (l ++ rest)) is_first
+      ∙ ap (λ l. m ++ (take (64 - num) piece ++ l)) is_rest
+      ∙ ap (λ l. m ++ l) (take-append-drop (64 - num) piece) in
+      rw (sym all, is_num2 ∙ tail-size rest tail count is_count is_tail)
+        (holds-hashed iv (m ++ first) h2 kept2 rest (length m / 64 + 1) len2 whole_blocks chained
+          (tail-kept old rest tail kept2 count is_count is_tail is_kept2)
+          (omega (size, size_first, size_rest, held.total, is_len2, enough, below)))
+
+-- What `SHA256_Final` hashes after the last whole block, if the mark and the length fit into `count`
+-- blocks.
+pub final-is :
+    (iv m h kept front first last ending h2 : List ℕ) (num len count bits : ℕ) →
+    Holds iv m h kept num len → length kept ≡ 64 → num < 64 → count ≤ 2 →
+    num + 9 + zeros (length m) ≡ 64 * count → front ≡ take num kept →
+    first ≡ paste 0 (replicate 128 0) front → bits ≡ len * 8 % 2 ^ 64 → length ending ≡ 8 →
+    ending
+      ≡ [ bits / 2 ^ 56 % 256, bits / 2 ^ 48 % 256, bits / 2 ^ 40 % 256, bits / 2 ^ 32 % 256,
+          bits / 2 ^ 24 % 256, bits / 2 ^ 16 % 256, bits / 2 ^ 8 % 256, bits / 2 ^ 0 % 256 ] →
+    last ≡ paste (64 * count - 8) (set first num 128) ending → length last ≡ 128 →
+    h2 ≡ hash h last count → bytes_of h2 ≡ digest iv m
+final-is iv m h kept front first last ending h2 num len count bits held room below few fills
+    is_front is_first is_bits eight is_ending is_last long is_h2 =
+    let size : length front ≡ num = ap length is_front ∙ length-take_of_le num kept (omega room) in
+    let written : last ≡ paste (64 * count - 8) (set (paste 0 (replicate 128 0) front) num 128) ending =
+      is_last ∙ ap (λ l. paste (64 * count - 8) (set l num 128) ending) is_first in
+    let padded : take (64 * count) last ≡ take num kept ++ padding (length m) =
+      ap (take (64 * count)) written
+      ∙ last-is front ending num (length m) count size below fills few eight
+        (is_ending ∙ length_block-is (length m) len bits held.total is_bits)
+      ∙ ap (λ l. l ++ padding (length m)) is_front in
+      ap bytes_of is_h2
+      ∙ finishes iv m h kept last num len count held fills padded (omega (long, few))
+
+pub fills : (num size count : ℕ) → num ≡ size % 64 → ((num < 56) × (count ≡ 1)) ⊎ ((56 ≤ num) × (count ≡ 2)) →
+    num + 9 + zeros size ≡ 64 * count
+fills num size count is (inl (below, one)) = fills-one num size is below ∙ ap (λ n. 64 * n) (sym one)
+fills num size count is (inr (above, two)) = fills-two num size is above ∙ ap (λ n. 64 * n) (sym two)

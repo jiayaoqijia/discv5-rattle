@@ -1,0 +1,79 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The S-box without a table: on each of the 256 bytes, the circuit gives what FIPS 197 defines.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.aes_core.specs.Fips use
+    from_bits, inv_sbox, place, power, sbox, sboxes, times, xtimes
+from Rattle.aes_core.specs.Lemmas.Tables use all_below, each_below
+from Rattle.aes_core.specs.Internal use inv_sub8, invert, linear, mul2, mul4, rot1, sub8, swap, twice2
+from native.Bits use
+    bit_and-le_left, bit_and-le_right, bit_and-mod-two-pow, bit_and-zero, bit_or-mod-two-pow, bit_xor-lt-two-pow,
+    bit_xor-mod-two-pow, digit_laws, eq_of_test_bit-eq
+from std.Bool use true
+from std.Path use ap₂, refl, ◌∙◌, ◌≡◌
+
+all-sub8 : all_below 256 sub8 sbox ≡ true
+unfolding all_below from_bits invert linear mul2 mul4 power rot1 sbox swap times twice2 xtimes
+all-sub8 = refl
+
+all-inv_sub8 : all_below 256 inv_sub8 inv_sbox ≡ true
+unfolding all_below from_bits inv_sbox invert linear mul2 mul4 place power rot1 sbox sboxes swap times twice2 xtimes
+all-inv_sub8 = refl
+
+pub sub8-is : (b : ℕ) → b < 256 → sub8 b ≡ sbox b
+sub8-is = each_below 256 sub8 sbox all-sub8
+
+pub inv_sub8-is : (b : ℕ) → b < 256 → inv_sub8 b ≡ inv_sbox b
+inv_sub8-is = each_below 256 inv_sub8 inv_sbox all-inv_sub8
+
+-- ---- Bits that the shifts in the inversion rely on
+
+all-twice2-20 : all_below 256 (λ b. twice2 0x20 b % 16) (λ _. 0) ≡ true
+unfolding all_below twice2
+all-twice2-20 = refl
+
+pub twice2-20 : (b : ℕ) → b < 256 → twice2 0x20 b % 16 ≡ 0
+twice2-20 = each_below 256 (λ b. twice2 0x20 b % 16) (λ _. 0) all-twice2-20
+
+all-twice2-08 : all_below 256 (λ b. twice2 0x08 b % 4) (λ _. 0) ≡ true
+unfolding all_below twice2
+all-twice2-08 = refl
+
+pub twice2-08 : (b : ℕ) → b < 256 → twice2 0x08 b % 4 ≡ 0
+twice2-08 = each_below 256 (λ b. twice2 0x08 b % 4) (λ _. 0) all-twice2-08
+
+pub high-nibble : (a b c : ℕ) → c < 256 →
+    bit_or (bit_xor (bit_and a 0xc0) (bit_and b 0xc0)) (twice2 0x20 c) % 2 ^ 4 ≡ 0
+high-nibble a b c small =
+    bit_or-mod-two-pow 4 _ _
+    ∙ ap₂ bit_or
+        (bit_xor-mod-two-pow 4 _ _
+        ∙ ap₂ bit_xor (bit_and-mod-two-pow 4 a 0xc0 ∙ bit_and-zero _) (bit_and-mod-two-pow 4 b 0xc0 ∙ bit_and-zero _))
+        (twice2-20 c small)
+
+pub two-bits : (a : ℕ) → bit_xor (bit_and a 0x03) (bit_and (bit_and a 0x03) 0x02 / 2) < 2 ^ 6
+two-bits a =
+    bit_xor-lt-two-pow 6 _ _ (omega (bit_and-le_right a 0x03)) (omega (bit_and-le_right (bit_and a 0x03) 0x02))
+
+pub low-nibble : (a : ℕ) → bit_xor (bit_and a 0x0f) (bit_and (bit_and a 0x0f) 0x0c / 2 ^ 2) < 2 ^ 4
+low-nibble a =
+    bit_xor-lt-two-pow 4 _ _ (omega (bit_and-le_right a 0x0f)) (omega (bit_and-le_right (bit_and a 0x0f) 0x0c))
+
+pub mul2-small : (a b : ℕ) → a < 2 ^ 4 → mul2 0x0a a b < 2 ^ 4
+unfolding mul2
+mul2-small a b small =
+    let r : bit_and a b < 2 ^ 4 = omega (bit_and-le_left a b) in
+      bit_xor-lt-two-pow 4 _ _
+        (bit_xor-lt-two-pow 4 _ _ r (omega (bit_and-le_right (bit_and a b) 0x0a)))
+        (omega (bit_and-le_right (bit_xor (bit_and (a * 2 % 2 ^ 8) b) (bit_and (b * 2 % 2 ^ 8) a)) 0x0a))
+
+-- ---- A mask around a sum can go to its parts
+
+pub under-mask : (x y a b m : ℕ) →
+    bit_and (bit_xor (bit_and x b) (bit_and y a)) m ≡ bit_xor (bit_and (bit_and x m) b) (bit_and (bit_and y m) a)
+under-mask x y a b m = eq_of_test_bit-eq _ _ (λ i. grind (digit_laws))
+
+pub under-mask2 : (x y m : ℕ) → bit_and (bit_xor x y) m ≡ bit_xor (bit_and x m) (bit_and y m)
+under-mask2 x y m = eq_of_test_bit-eq _ _ (λ i. grind (digit_laws))

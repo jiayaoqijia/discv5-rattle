@@ -1,0 +1,540 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves. The other files have the lemmas that they cite.
+
+from Rattle.ghash.crate.proofs.Multiply use all-steps, filled, next-is, none-yet, round, twice
+from Rattle.ghash.crate.proofs.Tables use Product, after-set, halves, of-both, row-is, second-half
+from Rattle.ghash.crate.proofs.Update use Group, ended, front-zeros, group-is, next, text-is
+from Rattle.ghash.specs.Lemmas.Chain use pad-whole
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Checks
+pub mod Eight
+pub mod Field
+pub mod Horner
+pub mod Multiply
+pub mod Rows
+pub mod Tables
+pub mod Update
+pub mod Vectors
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.ghash.crate.contracts use key-HAS_1-value, key-HAS_2-value, key-HAS_4-value, key-HAS_8-value
+from Rattle.ghash.crate.needs use
+    GHASH-returns-clause-whole-goal, GHASH_update-loop-rest-preserved-goal, GHASH_update-returns-goal,
+    add_group-returns-goal, add_group-two-requires-goal, group-eight-loop-r-init-goal,
+    group-eight-loop-r-preserved-goal, group-eight-returns-goal, group-folded-returns-goal, group-load-returns-goal,
+    group-look-returns-goal, group-looked_up-returns-goal, group-times_x8-returns-goal, group-two-loop-r-init-goal,
+    group-two-loop-r-preserved-goal, group-two-returns-goal, key-chosen-returns-goal, key-four_steps-returns-goal,
+    key-mask-returns-goal, key-multiply-loop-i-init-goal, key-multiply-loop-i-preserved-goal,
+    key-multiply-returns-goal, key-next-returns-goal, key-powers-loop-i-init-goal, key-powers-loop-i-preserved-goal,
+    key-products-loop-r-preserved-goal, key-steps-loop-i-init-goal, key-steps-loop-i-preserved-goal,
+    key-tables-loop-g-preserved-goal, key-tables-returns-goal
+from Rattle.ghash.crate.proofs.Checks use all_below
+from Rattle.ghash.crate.proofs.Field use power-small
+from Rattle.ghash.crate.proofs.Horner use horner, horner-same
+from Rattle.ghash.crate.proofs.Rows use
+    Small, all-done, all_rows, both-halves, folded-is, found, lane_of_all, lane_of_zip, looked,
+    one-row, only-last, pair-of, pair_row, shifted, small-items, small-lanes, sum-of-two, turned,
+    turned-is, x8-is
+from Rattle.ghash.specs.Internal use byte, half_byte, lane, power
+from Rattle.ghash.specs.Nist use R, V, Z, blocks, chain, pad, times
+use Rattle.ghash.specs.Nist as nist
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use eqb
+from native.List use drop, get_elem?, get_or, length, length-set, replicate, set, take
+from std.Bool use cond
+from std.List use List, [], map, zip_with, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some, some-injective
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+-- ---- A group of blocks
+
+pub group-times_x8-returns {𝓁} : group-times_x8-returns-goal {𝓁}
+group-times_x8-returns known =
+    x8-is known.args.z known.c.result
+      (known.c.is
+      ∙ (λ i. bit_xor (bit_xor (bit_xor (at 8 omega i) (at 7 omega i)) (at 6 omega i)) (at 1 omega i)))
+  where
+    at : (k : ℕ) → k ≤ 8 → known.b.result * 2 ^ k % 2 ^ 64 ≡ known.args.z % 256 * 2 ^ k
+    at k most = shifted known.b.result (known.args.z % 256) k known.b.is omega most
+
+pub group-load-returns {𝓁} : group-load-returns-goal {𝓁}
+unfolding turned
+group-load-returns known h q low inside =
+    ap (λ y. get_or (map (λ i. get_or (y ++ y) i 0) turned) (lane h q) 0)
+      (known.from_slice.ensures.value
+      ∙ ap (take 32) (known.split_at.ensures.rest ∙ ap (drop (32 * known.args.g)) known.as_slice.ensures.value))
+    ∙ turned-is known.args.x.now known.args.g h q known.ranges.x-length known.requires low inside
+
+pub group-look-returns {𝓁} : group-look-returns-goal {𝓁}
+group-look-returns known h p low inside small =
+    looked known.args.table known.args.at known.swizzle_dyn_within.result h p known.ranges.at-length low inside
+      (known.swizzle_dyn_within.ensures.value h low) small
+
+pub group-looked_up-returns {𝓁} : group-looked_up-returns-goal {𝓁}
+group-looked_up-returns known H holds h q low inside =
+    let g : ℕ = known.args.g in
+    let r : ℕ = known.args.r in
+    let rows : List (List (List ℕ)) = known.args.rows.now in
+    let t0 : List ℕ = known.element-rows-2.value in
+    let t1 : List ℕ = known.element-rows-4.value in
+    let P : ℕ = power (of_big_endian H) (7 - (2 * g + h)) in
+    let is0 : get_or (get_or rows (2 * g + 0) []) r [] ≡ t0 =
+      ap (λ l. get_or l r [])
+        (found rows (2 * g + 0) known.element-rows.value [] (ap (get_elem? rows) omega ∙ known.element-rows.is))
+      ∙ found known.element-rows.value r t0 [] known.element-rows-2.is in
+    let is1 : get_or (get_or rows (2 * g + 1) []) r [] ≡ t1 =
+      ap (λ l. get_or l r []) (found rows (2 * g + 1) known.element-rows-3.value [] known.element-rows-3.is)
+      ∙ found known.element-rows-3.value r t1 [] known.element-rows-4.is in
+      both-halves known.args.x known.shr.result known.bitand.result known.look.result known.look-2.result
+        known.bitxor.result t0 t1 P r h q low inside known.ranges.x-length
+        (small-lanes known.args.x 32 known.ranges.x-length known.ranges.x-lanes) known.look.range-length
+        known.look-2.range-length (known.shr.ensures.value ∙ ap (zip_with _ known.args.x) known.splat.ensures.value)
+        (known.bitand.ensures.value ∙ ap (zip_with bit_and known.args.x) known.splat-2.ensures.value)
+        known.look.ensures.value known.look-2.ensures.value
+        (λ n below.
+          ap (λ t. get_or t (16 * h + n) 0) (sym is0)
+          ∙ holds.each g 0 r h n known.requires.0 omega known.requires.1 low below)
+        (λ n below.
+          ap (λ t. get_or t (16 * h + n) 0) (sym is1)
+          ∙ holds.each g 1 r h n known.requires.0 omega known.requires.1 low below)
+        known.bitxor.ensures.value
+
+pub group-folded-returns {𝓁} : group-folded-returns-goal {𝓁}
+group-folded-returns known =
+    let w : List ℕ = known.from_le_bytes.result in
+    let word : (i v : ℕ) → get_elem? known.to_array-words.result i ≡ some v → v ≡ get_or w i 0 =
+      λ i v is. sym (found known.to_array-words.result i v 0 is)
+        ∙ ap (λ l. get_or l i 0) known.to_array-words.ensures.value in
+      ap₂ (λ a b. bit_or (a * 2 ^ 64 % 2 ^ 128) b)
+        (ap₂ bit_xor (word 1 known.element-words.value known.element-words.is)
+          (word 3 known.element-words-2.value known.element-words-2.is))
+        (ap₂ bit_xor (word 0 known.element-words-3.value known.element-words-3.is)
+          (word 2 known.element-words-4.value known.element-words-4.is))
+      ∙ folded-is known.args.v w known.ranges.v-length known.from_le_bytes.ensures.value known.from_le_bytes.range-lanes
+
+pub group-eight-loop-r-init {𝓁} : group-eight-loop-r-init-goal {𝓁}
+unfolding horner
+group-eight-loop-r-init known = (omega, λ H holds. refl)
+
+pub group-eight-loop-r-preserved {𝓁} : group-eight-loop-r-preserved-goal {𝓁}
+group-eight-loop-r-preserved known =
+    (omega (known.r.is, known.loop-r.invariant.0),
+      λ H holds.
+        let x : List ℕ = known.args.x.now in
+        let h : ℕ = of_big_endian H in
+        let r : ℕ = known.r.result in
+        let small : (l : List ℕ) → length l ≡ 32 → ((i : ℕ) → i < 32 → get_or l i 0 < 256) → Small l =
+          λ l size each. small-lanes l 32 size each in
+          known.z.is
+          ∙ ap₂ bit_xor known.times_x8.ensures.value
+              (known.folded.ensures.value
+              ∙ sum-of-two known.bitxor-2.result known.looked_up-4.result known.bitxor-sum.result
+                  known.bitxor-2.range-length known.looked_up-4.range-length
+                  (small _ known.bitxor-2.range-length known.bitxor-2.range-lanes)
+                  (small _ known.looked_up-4.range-length known.looked_up-4.range-lanes) known.bitxor-sum.ensures.value
+              ∙ ap₂ bit_xor
+                  (sum-of-two known.bitxor.result known.looked_up-3.result known.bitxor-2.result
+                    known.bitxor.range-length known.looked_up-3.range-length
+                    (small _ known.bitxor.range-length known.bitxor.range-lanes)
+                    (small _ known.looked_up-3.range-length known.looked_up-3.range-lanes)
+                    known.bitxor-2.ensures.value
+                  ∙ ap₂ bit_xor
+                      (sum-of-two known.looked_up.result known.looked_up-2.result known.bitxor.result
+                        known.looked_up.range-length known.looked_up-2.range-length
+                        (small _ known.looked_up.range-length known.looked_up.range-lanes)
+                        (small _ known.looked_up-2.range-length known.looked_up-2.range-lanes)
+                        known.bitxor.ensures.value
+                      ∙ ap₂ bit_xor
+                          (pair-of x known.load.result known.looked_up.result h 0 r known.load.ensures.value
+                            (known.looked_up.ensures.value H holds))
+                          (pair-of x known.load-2.result known.looked_up-2.result h 1 r known.load-2.ensures.value
+                            (known.looked_up-2.ensures.value H holds)))
+                      (pair-of x known.load-3.result known.looked_up-3.result h 2 r known.load-3.ensures.value
+                        (known.looked_up-3.ensures.value H holds)))
+                  (pair-of x known.load-4.result known.looked_up-4.result h 3 r known.load-4.ensures.value
+                    (known.looked_up-4.ensures.value H holds)))
+          ∙ one-row (all_rows x h) known.loop-r.r r known.loop-r.z (omega (known.r.is, known.loop-r-test.is))
+              known.loop-r.invariant.0 (known.loop-r.invariant.1 H holds))
+
+pub group-eight-returns {𝓁} : group-eight-returns-goal {𝓁}
+group-eight-returns known H holds =
+    let h : ℕ = of_big_endian H in
+    let x : List ℕ = known.args.x.now in
+      known.loop-r.invariant.1 H holds
+      ∙ ap (λ r. horner (λ i. all_rows x h (r + i)) (16 - r)) {y = 0} (omega known.loop-r-test.is)
+      ∙ horner-same (λ i. all_rows x h (0 + i)) (all_rows x h) 16 (λ i below. ap (all_rows x h) omega)
+      ∙ all-done x h known.ranges.x-length (small-items x known.ranges.x-items) holds.in_block
+
+pub group-two-loop-r-init {𝓁} : group-two-loop-r-init-goal {𝓁}
+unfolding horner
+group-two-loop-r-init known = (omega, λ H holds. refl)
+
+pub group-two-loop-r-preserved {𝓁} : group-two-loop-r-preserved-goal {𝓁}
+group-two-loop-r-preserved known =
+    (omega (known.r.is, known.loop-r.invariant.0),
+      λ H holds.
+        let x : List ℕ = known.args.x.now in
+        let h : ℕ = of_big_endian H in
+        let r : ℕ = known.r.result in
+          known.z.is
+          ∙ ap₂ bit_xor known.times_x8.ensures.value
+              (known.folded.ensures.value
+              ∙ pair-of x known.load-last.result known.looked_up.result h 3 r known.load-last.ensures.value
+                  (known.looked_up.ensures.value H holds))
+          ∙ one-row (pair_row x h 3) known.loop-r.r r known.loop-r.z (omega (known.r.is, known.loop-r-test.is))
+              known.loop-r.invariant.0 (known.loop-r.invariant.1 H holds))
+
+pub group-two-returns {𝓁} : group-two-returns-goal {𝓁}
+group-two-returns known H holds =
+    let h : ℕ = of_big_endian H in
+    let x : List ℕ = known.args.x.now in
+      known.loop-r.invariant.1 H holds
+      ∙ ap (λ r. horner (λ i. pair_row x h 3 (r + i)) (16 - r)) {y = 0} (omega known.loop-r-test.is)
+      ∙ horner-same (λ i. pair_row x h 3 (0 + i)) (all_rows x h) 16
+          (λ i below. ap (pair_row x h 3) omega ∙ only-last x h i known.requires)
+      ∙ all-done x h known.ranges.x-length (small-items x known.ranges.x-items) holds.in_block
+
+-- ---- The products for a key
+
+pub key-mask-returns {𝓁} : key-mask-returns-goal {𝓁}
+key-mask-returns known =
+    twice (known.args.w % 2) known.wrapping_sub-half.result omega
+      (known.wrapping_sub-half.ensures.value
+      ∙ ap (λ b. (2 ^ 64 - b) % 2 ^ 64) (bit_and-two-pow-sub-one 1 known.args.w))
+
+pub key-next-returns {𝓁} : key-next-returns-goal {𝓁}
+key-next-returns known =
+    ap (λ m. bit_xor (known.args.v / 2) (bit_and R m)) known.mask.ensures.value
+    ∙ next-is known.args.v (known.args.v % 2) omega
+
+pub key-steps-loop-i-init {𝓁} : key-steps-loop-i-init-goal {𝓁}
+unfolding V replicate
+key-steps-loop-i-init known = (omega, refl, refl, λ j before. absurd (omega before))
+
+pub key-steps-loop-i-preserved {𝓁} : key-steps-loop-i-preserved-goal {𝓁}
+unfolding V
+key-steps-loop-i-preserved known =
+    let H : ℕ = known.args.h in
+    let before : _ × _ × _ × _ = known.loop-i.invariant in
+    let up : suc known.loop-i.i ≡ known.i.result = omega known.i.is in
+      (omega (known.i.is, known.loop-i-test.is), known.next-v.ensures.value ∙ ap nist.next before.1 ∙ ap (V H) up,
+        length-set known.loop-i.steps known.loop-i.i known.loop-i.v ∙ before.2,
+        λ j below.
+          filled known.loop-i.steps known.loop-i.i known.loop-i.v (V H) (omega (known.loop-i-test.is, before.2))
+            before.1 before.3 j (omega (below, known.i.is)))
+
+pub key-multiply-loop-i-init {𝓁} : key-multiply-loop-i-init-goal {𝓁}
+key-multiply-loop-i-init known = (omega, λ H holds. none-yet known.args.x H)
+
+pub key-multiply-loop-i-preserved {𝓁} : key-multiply-loop-i-preserved-goal {𝓁}
+key-multiply-loop-i-preserved known =
+    let X : ℕ = known.args.x in
+    let i : ℕ = known.loop-i.i in
+    let up : suc i ≡ known.i.result = omega known.i.is in
+    let left : known.left.result ≡ X / 2 ^ 64 % 2 ^ 64 = omega (known.left.is, known.left.range) in
+    let up64 : suc (64 + i) ≡ 64 + known.i.result = omega known.i.is in
+      (omega (known.i.is, known.loop-i-test.is),
+        λ H holds.
+          let v : known.element-steps.value ≡ V H i =
+            some-injective _ _ (sym known.element-steps.is ∙ holds.each i (omega known.loop-i-test.is)) in
+          let u : known.element-steps-2.value ≡ V H (64 + i) =
+            some-injective _ _
+              (sym known.element-steps-2.is
+              ∙ ap (get_elem? known.args.steps.now) {x = i + 64} {y = 64 + i} omega
+              ∙ holds.each (64 + i) (omega known.loop-i-test.is)) in
+            known.z.is
+            ∙ ap₂
+                (λ m n. bit_xor known.loop-i.z
+                  (bit_xor (bit_and known.element-steps.value m) (bit_and known.element-steps-2.value n)))
+                known.mask.ensures.value known.mask-2.ensures.value
+            ∙ round X H i known.loop-i.z _ _ known.element-steps.value known.element-steps-2.value known.loop-i-test.is
+                (known.loop-i.invariant.1 H holds) (ap (λ w. w / 2 ^ (63 - i)) left)
+                (ap (λ w. w / 2 ^ (63 - i)) known.right.is) v known.ranges-steps.value u known.ranges-steps-2.value
+            ∙ ap₂ (λ m n. bit_xor (bit_xor (Z X H m) (Z X H 64)) (Z X H n)) up up64)
+
+pub key-multiply-returns {𝓁} : key-multiply-returns-goal {𝓁}
+key-multiply-returns known H holds =
+    let X : ℕ = known.args.x in
+    let all : known.loop-i.i ≡ 64 = omega (known.loop-i.invariant.0, known.loop-i-test.is) in
+      known.loop-i.invariant.1 H holds
+      ∙ ap (λ i. bit_xor (bit_xor (Z X H i) (Z X H 64)) (Z X H (64 + i))) all
+      ∙ all-steps X H
+
+pub key-powers-loop-i-init {𝓁} : key-powers-loop-i-init-goal {𝓁}
+unfolding power replicate
+key-powers-loop-i-init known =
+    ( omega, omega, refl,
+      λ j below.
+        ap (λ j. get_or (replicate 8 known.args.h) j 0) {y = 0} (omega below)
+        ∙ ap (power known.args.h) {x = 0} (omega below) )
+
+pub key-powers-loop-i-preserved {𝓁} : key-powers-loop-i-preserved-goal {𝓁}
+unfolding power
+key-powers-loop-i-preserved known =
+    let H : ℕ = known.args.h in
+    let i : ℕ = known.loop-i.i in
+    let before : _ × _ × _ × _ = known.loop-i.invariant in
+    let last : known.element-powers.value ≡ power H (i - 1) =
+      sym (found known.loop-i.powers (i - 1) known.element-powers.value 0 known.element-powers.is)
+      ∙ before.3 (i - 1) (omega before.0) in
+      (omega known.i.is, omega (known.i.is, known.loop-i-test.is),
+        length-set known.loop-i.powers i known.multiply-powers.result ∙ before.2,
+        λ j below.
+          after-set (λ j v. v ≡ power H j) known.loop-i.powers i known.multiply-powers.result 0
+            (omega (known.loop-i-test.is, before.2)) before.3
+            (known.multiply-powers.ensures.value H known.steps-steps.ensures.value
+            ∙ ap (λ x. times x H) last
+            ∙ ap (power H) {x = suc (i - 1)} {y = i} (omega before.0)) j (omega (below, known.i.is)))
+
+pub key-chosen-returns {𝓁} : key-chosen-returns-goal {𝓁}
+key-chosen-returns known h n low below =
+    let all : get_or known.splat.result (16 * h + n) 0 ≡ known.args.r =
+      ap (λ l. get_or l (16 * h + n) 0) known.splat.ensures.value ∙ lane_of_all 32 known.args.r (16 * h + n) omega in
+      ap (λ l. get_or l (16 * h + n) 0) known.bitand.ensures.value
+      ∙ lane_of_zip bit_and refl known.from_array.result known.swizzle_dyn_within.result (16 * h + n)
+          (known.from_array.range-length ∙ sym known.swizzle_dyn_within.range-length)
+      ∙ ap₂ bit_and (ap (λ l. get_or l (16 * h + n) 0) known.from_array.ensures.value)
+          (looked known.args.x known.splat.result known.swizzle_dyn_within.result h n known.splat.range-length low below
+            (known.swizzle_dyn_within.ensures.value h low) (omega (all, known.requires))
+          ∙ ap (λ r. get_or known.args.x (16 * h + r) 0) all)
+
+pub key-products-loop-r-preserved {𝓁} : key-products-loop-r-preserved-goal {𝓁}
+unfolding V all_below
+key-products-loop-r-preserved known =
+    let a : ℕ = known.args.a in
+    let b : ℕ = known.args.b in
+    let r : ℕ = known.loop-r.r in
+    let row : List ℕ = known.bitxor-rows.result in
+    let before : _ × _ × _ = known.loop-r.invariant in
+    let a1 : known.next.result ≡ V a 1 = known.next.ensures.value in
+    let b1 : known.next-2.result ≡ V b 1 = known.next-2.ensures.value in
+    let a2 : known.next-3.result ≡ V a 2 = known.next-3.ensures.value ∙ ap nist.next a1 in
+    let b2 : known.next-4.result ≡ V b 2 = known.next-4.ensures.value ∙ ap nist.next b1 in
+    let a3 : known.next-5.result ≡ V a 3 = known.next-5.ensures.value ∙ ap nist.next a2 in
+    let b3 : known.next-6.result ≡ V b 3 = known.next-6.ensures.value ∙ ap nist.next b2 in
+    let now : (h n : ℕ) → h < 2 → n < 16 → Product row (cond (eqb h 0) a b) r h 0 n =
+      λ h n low below.
+        let k : ℕ = 16 * h + n in
+          ap (λ l. get_or l k 0) known.bitxor-rows.ensures.value
+          ∙ lane_of_zip bit_xor refl known.bitxor-2.result known.chosen-4.result k
+              (known.bitxor-2.range-length ∙ sym known.chosen-4.range-length)
+          ∙ ap₂ bit_xor
+              (ap (λ l. get_or l k 0) known.bitxor-2.ensures.value
+              ∙ lane_of_zip bit_xor refl known.bitxor.result known.chosen-3.result k
+                  (known.bitxor.range-length ∙ sym known.chosen-3.range-length)
+              ∙ ap₂ bit_xor
+                  (ap (λ l. get_or l k 0) known.bitxor.ensures.value
+                  ∙ lane_of_zip bit_xor refl known.chosen.result known.chosen-2.result k
+                      (known.chosen.range-length ∙ sym known.chosen-2.range-length)
+                  ∙ ap₂ bit_xor (known.chosen.ensures.value h n low below) (known.chosen-2.ensures.value h n low below))
+                  (known.chosen-3.ensures.value h n low below))
+              (known.chosen-4.ensures.value h n low below)
+          ∙ row-is (cond (eqb h 0) a b) r h n _ _ _ _ (key-HAS_8-value {𝓁}) (key-HAS_4-value {𝓁}) (key-HAS_2-value {𝓁})
+              (key-HAS_1-value {𝓁}) refl refl refl refl low below
+              (of-both a b a b known.both.result h r 0 low known.loop-r-test.is known.both.ensures.value refl refl)
+              (of-both a b _ _ known.both-2.result h r 1 low known.loop-r-test.is known.both-2.ensures.value a1 b1)
+              (of-both a b _ _ known.both-3.result h r 2 low known.loop-r-test.is known.both-3.ensures.value a2 b2)
+              (of-both a b _ _ known.both-4.result h r 3 low known.loop-r-test.is known.both-4.ensures.value a3 b3) in
+      (omega (known.r.is, known.loop-r-test.is), length-set known.loop-r.rows r row ∙ before.1,
+        λ j h n less low below.
+          after-set (λ r row. (h n : ℕ) → h < 2 → n < 16 → Product row (cond (eqb h 0) a b) r h 0 n) known.loop-r.rows r
+            row [] (omega (known.loop-r-test.is, before.1)) (λ j less h n. before.2 j h n less) now j
+            (omega (less, known.r.is)) h n low below)
+
+pub key-four_steps-returns {𝓁} : key-four_steps-returns-goal {𝓁}
+unfolding V
+key-four_steps-returns known =
+    known.next-4.ensures.value
+    ∙ ap nist.next
+        (known.next-3.ensures.value
+        ∙ ap nist.next (known.next-2.ensures.value ∙ ap nist.next known.next.ensures.value))
+
+pub key-tables-loop-g-preserved {𝓁} : key-tables-loop-g-preserved-goal {𝓁}
+key-tables-loop-g-preserved known =
+    let H : ℕ = known.args.h in
+    let g : ℕ = known.loop-g.g in
+    let rows : List (List (List ℕ)) = known.loop-g.rows in
+    let before : _ × _ × _ = known.loop-g.invariant in
+    let a : ℕ = known.element-powers.value in
+    let b : ℕ = known.element-powers-2.value in
+    let power-at : (i v : ℕ) → i < 8 → get_elem? known.powers-powers.result i ≡ some v → v ≡ power H i =
+      λ i v below is. sym (found known.powers-powers.result i v 0 is) ∙ known.powers-powers.ensures.value i below in
+    let powers : (h : ℕ) → h < 2 → cond (eqb h 0) a b ≡ power H (7 - (2 * g + h)) =
+      halves (λ h. cond (eqb h 0) a b ≡ power H (7 - (2 * g + h)))
+        (power-at (7 - 2 * g) a omega known.element-powers.is ∙ ap (power H) omega)
+        (power-at (6 - 2 * g) b omega known.element-powers-2.is ∙ ap (power H) omega) in
+    let moved : (h : ℕ) → h < 2 → cond (eqb h 0) known.four_steps.result known.four_steps-2.result
+        ≡ V (power H (7 - (2 * g + h))) 4 =
+      λ h low.
+        halves (λ h. cond (eqb h 0) known.four_steps.result known.four_steps-2.result ≡ V (cond (eqb h 0) a b) 4)
+          known.four_steps.ensures.value known.four_steps-2.ensures.value h low
+        ∙ ap (λ P. V P 4) (powers h low) in
+    let small : (h : ℕ) → h < 2 → power H (7 - (2 * g + h)) < 2 ^ 128 =
+      λ h low. power-small H (7 - (2 * g + h)) known.ranges.h in
+    let Done : ℕ → List (List ℕ) → Type 0 =
+      λ j table.
+        (r h n : ℕ) → r < 16 → h < 2 → n < 16 →
+          Product (get_or table r []) (power H (7 - (2 * (j / 2) + h))) r h (j % 2) n in
+    let first : List (List (List ℕ)) = set rows (2 * g) known.products-rows.result in
+    let first-size : length first ≡ 8 = length-set rows (2 * g) known.products-rows.result ∙ before.1 in
+    let one : Done (2 * g) known.products-rows.result =
+      λ r h n row low below.
+        known.products-rows.ensures.value r h n row low below
+        ∙ ap (λ P. byte (times (half_byte 0 n) P) r) (powers h low)
+        ∙ (λ i. byte (times (half_byte (same0 g i) n) (power H (7 - (2 * half0 g i + h)))) r) in
+    let two : Done (suc (2 * g)) known.products-rows-2.result =
+      λ r h n row low below.
+        second-half (power H (7 - (2 * g + h))) r h n (get_or known.products-rows-2.result r []) (small h low) below
+          (known.products-rows-2.ensures.value r h n row low below
+          ∙ ap (λ P. byte (times (half_byte 0 n) P) r) (moved h low))
+        ∙ (λ i. byte (times (half_byte (same1 g i) n) (power H (7 - (2 * half1 g i + h)))) r) in
+      (omega (known.g.is, known.loop-g-test.is),
+        length-set first (2 * g + 1) known.products-rows-2.result ∙ first-size,
+        λ j r h n less row low below.
+          ap (λ m. get_or (get_or (get_or (set first m known.products-rows-2.result) j []) r []) (16 * h + n) 0)
+            {x = 2 * g + 1} {y = suc (2 * g)} omega
+          ∙ after-set Done first (suc (2 * g)) known.products-rows-2.result []
+              (omega (first-size, known.loop-g-test.is))
+              (after-set Done rows (2 * g) known.products-rows.result [] (omega (before.1, known.loop-g-test.is))
+                (λ j less r h n. before.2 j r h n less) one)
+              two j (omega (less, known.g.is)) r h n row low below)
+  where
+    same0 : (g : ℕ) → 0 ≡ 2 * g % 2
+    same0 g = omega
+    half0 : (g : ℕ) → g ≡ 2 * g / 2
+    half0 g = omega
+    same1 : (g : ℕ) → 1 ≡ suc (2 * g) % 2
+    same1 g = omega
+    half1 : (g : ℕ) → g ≡ suc (2 * g) / 2
+    half1 g = omega
+
+pub key-tables-returns {𝓁} : key-tables-returns-goal {𝓁}
+key-tables-returns known H is =
+    record {
+      in_block = omega (is, known.ranges.h);
+      each = λ g s r h n group half row low below.
+        known.loop-g.invariant.2 (2 * g + s) r h n (omega (group, half, known.loop-g-test.is)) row low below
+        ∙ (λ i. byte (times (half_byte (odd g s half i) n) (power (sym is i) (7 - (2 * pair g s half i + h)))) r);
+    }
+  where
+    odd : (g s : ℕ) → s < 2 → (2 * g + s) % 2 ≡ s
+    odd g s half = omega half
+    pair : (g s : ℕ) → s < 2 → (2 * g + s) / 2 ≡ g
+    pair g s half = omega half
+
+-- ---- The hash
+
+pub GHASH_update-loop-rest-preserved {𝓁} : GHASH_update-loop-rest-preserved-goal {𝓁}
+GHASH_update-loop-rest-preserved known H holds =
+    let h : ℕ = of_big_endian H in
+    let rest : List ℕ = known.loop-rest.rest.now in
+    let n : ℕ = known.if-len-lt128.n in
+    let cut : ((length rest < 128) × (n ≡ length rest)) ⊎ ((128 ≤ length rest) × (n ≡ 128)) =
+      elim known.if-len-lt128.branch [
+        | inl way ↦
+          inl (omega (way.if-len-lt128.is, known.len-2.ensures.value), way.n-is ∙ way.len-n.ensures.value)
+        | inr way ↦ inr (omega (way.if-len-lt128.is, known.len-2.ensures.value), way.n-is)
+      ] in
+      ap₂ (λ s l. chain h s (blocks l) (pad l))
+        (known.add_group-sum.ensures.value H holds
+        ∙ ap (λ l. chain h known.loop-rest.sum (blocks l) (pad l)) known.split_at-first.ensures.front)
+        known.split_at-first.ensures.rest
+      ∙ next h known.loop-rest.sum rest n cut
+      ∙ known.loop-rest.invariant H holds
+
+pub GHASH_update-returns {𝓁} : GHASH_update-returns-goal {𝓁}
+GHASH_update-returns known H holds =
+    let h : ℕ = of_big_endian H in
+    let none : length known.loop-rest.rest.now ≡ 0 = sym known.len.ensures.value ∙ known.loop-rest-test.is in
+      sym (ended h known.loop-rest.sum known.loop-rest.rest.now none) ∙ known.loop-rest.invariant H holds
+
+pub GHASH-returns-clause-whole {𝓁} : GHASH-returns-clause-whole-goal {𝓁}
+GHASH-returns-clause-whole known whole =
+    let X : List ℕ = known.args.x.now in
+    let H : List ℕ = known.args.h.now in
+    let count : blocks X ≡ length X / 16 = omega whole in
+      known.to_be_bytes.ensures.value
+      ∙ ap (big_endian 16)
+          (known.GHASH_update.ensures.value H known.GHASH_init-key.ensures.value
+          ∙ ap₂ (λ m x. chain (of_big_endian H) 0 m x) count (pad-whole X whole))
+
+pub add_group-two-requires {𝓁} : add_group-two-requires-goal {𝓁}
+add_group-two-requires known i below =
+    let group : Group known.args.x.now known.borrow-split_at_mut.new known.borrow-chunk_at_mut.new known.args.sum
+        known.from.result known.first.result =
+      record {
+        some = known.requires.0;
+        most = known.requires.1;
+        start = omega (known.from.is, known.len.ensures.value);
+        text =
+          known.split_at_mut.ensures.writes_back
+          ∙ text-is known.args.x.now known.from.result known.len-2.result known.requires.1
+              (omega (known.from.is, known.len.ensures.value)) known.len-2.ensures.value
+              (known.end-value-2.0 ∙ known.split_at_mut.ensures.front)
+              (known.end-value-2.1.0 ∙ known.split_at_mut-2.ensures.writes_back)
+              (known.end-value.0 ∙ known.copy_from_slice.ensures.value)
+              (known.end-value.1.0 ∙ known.split_at_mut-2.ensures.rest
+              ∙ ap (drop known.len-2.result) known.split_at_mut.ensures.rest);
+        first =
+          known.first.is
+          ∙ ap (λ a. bit_xor a known.args.sum)
+              (known.from_be_bytes.ensures.value.0 ∙ ap of_big_endian known.copy_chunk_at.ensures.value);
+        small = known.first.range;
+        new =
+          let is : known.chunk_at_mut.result.new ≡ big_endian 16 known.first.result =
+            known.end-value-3 ∙ known.to_be_bytes-chunk_at_mut.ensures.value in
+            known.chunk_at_mut.ensures.after (ap length known.end-value-3 ∙ known.to_be_bytes-chunk_at_mut.range-length)
+            ∙ ap
+                (λ l.
+                  take known.from.result known.borrow-split_at_mut.new ++ l
+                    ++ drop (known.from.result + 16) known.borrow-split_at_mut.new)
+                is;
+      } in
+      front-zeros group i (omega (below, known.if-from-lt96.is))
+
+pub add_group-returns {𝓁} : add_group-returns-goal {𝓁}
+add_group-returns known H holds =
+    let group : Group known.args.x.now known.borrow-split_at_mut.new known.borrow-chunk_at_mut.new known.args.sum
+        known.from.result known.first.result =
+      record {
+        some = known.requires.0;
+        most = known.requires.1;
+        start = omega (known.from.is, known.len.ensures.value);
+        text =
+          known.split_at_mut.ensures.writes_back
+          ∙ text-is known.args.x.now known.from.result known.len-2.result known.requires.1
+              (omega (known.from.is, known.len.ensures.value)) known.len-2.ensures.value
+              (known.end-value-2.0 ∙ known.split_at_mut.ensures.front)
+              (known.end-value-2.1.0 ∙ known.split_at_mut-2.ensures.writes_back)
+              (known.end-value.0 ∙ known.copy_from_slice.ensures.value)
+              (known.end-value.1.0 ∙ known.split_at_mut-2.ensures.rest
+              ∙ ap (drop known.len-2.result) known.split_at_mut.ensures.rest);
+        first =
+          known.first.is
+          ∙ ap (λ a. bit_xor a known.args.sum)
+              (known.from_be_bytes.ensures.value.0 ∙ ap of_big_endian known.copy_chunk_at.ensures.value);
+        small = known.first.range;
+        new =
+          let is : known.chunk_at_mut.result.new ≡ big_endian 16 known.first.result =
+            known.end-value-3 ∙ known.to_be_bytes-chunk_at_mut.ensures.value in
+            known.chunk_at_mut.ensures.after (ap length known.end-value-3 ∙ known.to_be_bytes-chunk_at_mut.range-length)
+            ∙ ap
+                (λ l.
+                  take known.from.result known.borrow-split_at_mut.new ++ l
+                    ++ drop (known.from.result + 16) known.borrow-split_at_mut.new)
+                is;
+      } in
+      elim known.if-from-lt96.branch [
+        | inl way ↦ way.value-is ∙ way.eight.ensures.value H holds
+        | inr way ↦ way.value-is ∙ way.two.ensures.value H holds
+      ]
+      ∙ group-is (of_big_endian H) group

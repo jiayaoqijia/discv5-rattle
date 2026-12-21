@@ -1,0 +1,225 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A product, byte by byte.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.ghash.crate.proofs.Field use
+    V-down, V-small, V-swap, V-xor, V-zero, Z-small, sums, times-V, times-left, zero-times
+from Rattle.ghash.specs.Internal use byte, sixteen
+from Rattle.ghash.specs.Nist use V, times
+from native.Bits use
+    bit_xor-div-two-pow, bit_xor-lt-two-pow, bit_xor-mod-two-pow, bit_xor_comm, mul-two-pow-bit_xor,
+    mul-two-pow-lt-two-pow, two-pow-pos
+from native.List use get_or, length
+from native.Nat use
+    add-mul, add_assoc, div-add-mod, mod-eq_of_lt, mod-lt, mul-add, mul-add-mod_self_left, mul-le-mul_left,
+    mul-le-mul_right, mul_assoc, mul_comm, pow-add, pow-succ'
+from std.List use List, [], ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- S 0 and S 1 times x^8 and S 2 times x^16, and so on, up to n of them
+
+unfoldable pub horner : (ℕ → ℕ) → ℕ → ℕ
+horner S zero = 0
+horner S (suc n) = bit_xor (V (horner (λ r. S (suc r)) n) 8) (S 0)
+
+pub horner-same : (S T : ℕ → ℕ) (n : ℕ) → ((r : ℕ) → r < n → S r ≡ T r) → horner S n ≡ horner T n
+unfolding horner
+horner-same S T zero same = refl
+horner-same S T (suc n) same =
+    ap₂ (λ h s. bit_xor (V h 8) s)
+      (horner-same (λ r. S (suc r)) (λ r. T (suc r)) n (λ r below. same (suc r) (omega below)))
+      (same 0 omega)
+
+pub horner-xor : (S T : ℕ → ℕ) (n : ℕ) → horner (λ r. bit_xor (S r) (T r)) n ≡ bit_xor (horner S n) (horner T n)
+unfolding horner
+horner-xor S T zero = refl
+horner-xor S T (suc n) =
+    let s : ℕ = horner (λ r. S (suc r)) n in
+    let t : ℕ = horner (λ r. T (suc r)) n in
+      ap (λ h. bit_xor h (bit_xor (S 0) (T 0)))
+        (ap (λ h. V h 8) (horner-xor (λ r. S (suc r)) (λ r. T (suc r)) n) ∙ V-xor s t 8)
+      ∙ four (V s 8) (V t 8) (S 0) (T 0)
+  where
+    four : (a b c d : ℕ) → bit_xor (bit_xor a b) (bit_xor c d) ≡ bit_xor (bit_xor a c) (bit_xor b d)
+    four a b c d = simp sums
+
+horner-zero : (n : ℕ) → horner (λ r. 0) n ≡ 0
+unfolding horner
+horner-zero zero = refl
+horner-zero (suc n) = ap (λ h. bit_xor (V h 8) 0) (horner-zero n) ∙ ap (λ h. bit_xor h 0) (V-zero 8)
+
+horner-V : (S : ℕ → ℕ) (k n : ℕ) → horner (λ r. V (S r) k) n ≡ V (horner S n) k
+unfolding horner
+horner-V S k zero = sym (V-zero k)
+horner-V S k (suc n) =
+    let s : ℕ = horner (λ r. S (suc r)) n in
+      ap (λ h. bit_xor h (V (S 0) k)) (ap (λ h. V h 8) (horner-V (λ r. S (suc r)) k n) ∙ V-swap s k 8)
+      ∙ sym (V-xor (V s 8) (S 0) k)
+
+-- It doesn't matter which of two sums comes first.
+horner-swap : (f : ℕ → ℕ → ℕ) (m n : ℕ) →
+    horner (λ r. horner (λ q. f r q) n) m ≡ horner (λ q. horner (λ r. f r q) m) n
+unfolding horner
+horner-swap f zero n = sym (horner-zero n)
+horner-swap f (suc m) n =
+    let inner : ℕ → ℕ = λ q. horner (λ r. f (suc r) q) m in
+      ap (λ h. bit_xor (V h 8) (horner (λ q. f 0 q) n)) (horner-swap (λ r. f (suc r)) m n)
+      ∙ ap (λ h. bit_xor h (horner (λ q. f 0 q) n)) (sym (horner-V inner 8 n))
+      ∙ sym (horner-xor (λ q. V (inner q) 8) (λ q. f 0 q) n)
+
+horner-small : (S : ℕ → ℕ) (n : ℕ) → ((r : ℕ) → S r < 2 ^ 128) → horner S n < 2 ^ 128
+unfolding horner
+horner-small S zero small = omega
+horner-small S (suc n) small =
+    bit_xor-lt-two-pow 128 (V (horner (λ r. S (suc r)) n) 8) (S 0)
+      (V-small (horner (λ r. S (suc r)) n) 8 (horner-small (λ r. S (suc r)) n (λ r. small (suc r)))) (small 0)
+
+horner-times : (S : ℕ → ℕ) (P n : ℕ) → ((r : ℕ) → S r < 2 ^ 128) → P < 2 ^ 128 →
+    horner (λ r. times (S r) P) n ≡ times (horner S n) P
+unfolding horner
+horner-times S P zero small small_P = sym (zero-times P)
+horner-times S P (suc n) small small_P =
+    let s : ℕ = horner (λ r. S (suc r)) n in
+      ap (λ h. bit_xor h (times (S 0) P))
+        (ap (λ h. V h 8) (horner-times (λ r. S (suc r)) P n (λ r. small (suc r)) small_P)
+        ∙ sym (times-V s P 8 (horner-small (λ r. S (suc r)) n (λ r. small (suc r))) small_P))
+      ∙ sym (times-left (V s 8) (S 0) P)
+
+-- ---- The bytes of a block
+
+pub record Bytes (l : List ℕ) : Type 0 where
+  pub each : (i : ℕ) → get_or l i 0 < 256
+
+no-bytes : Bytes []
+no-bytes = record { each = λ i. omega; }
+
+one-more : {b : ℕ} {l : List ℕ} → b < 256 → Bytes l → Bytes (b ∷ l)
+one-more {b} {l} small rest = record { each = at; }
+  where
+    at : (i : ℕ) → get_or (b ∷ l) i 0 < 256
+    at zero = small
+    at (suc i) = rest.each i
+
+others : {b : ℕ} {l : List ℕ} → Bytes (b ∷ l) → Bytes l
+others small = record { each = λ i. small.each (suc i); }
+
+pow-256 : (m : ℕ) → 256 ^ m ≡ 2 ^ (8 * m)
+pow-256 zero = refl
+pow-256 (suc m) =
+    pow-succ' 256 m ∙ ap (λ p. 256 * p) (pow-256 m) ∙ sym (pow-add 2 8 (8 * m)) ∙ ap (λ e. 2 ^ e) omega
+
+number-small : (l : List ℕ) → Bytes l → of_big_endian l < 2 ^ (8 * length l)
+number-small [] small = omega
+number-small (b ∷ l) small =
+    let p : ℕ = 2 ^ (8 * length l) in
+    let up : 2 ^ (8 * suc (length l)) ≡ 256 * p =
+      ap (λ e. 2 ^ e) {y = 8 + 8 * length l} omega ∙ pow-add 2 8 (8 * length l) in
+    let most : suc b * p ≤ 256 * p = mul-le-mul_right p (small.each 0) in
+    let top : b * 256 ^ length l ≡ b * p = ap (λ q. b * q) (pow-256 (length l)) in
+      omega (number-small l (others small), most, up, add-mul b 1 p, top)
+
+-- A number is the sum of its bytes, each at the front and then moved to its place.
+from-bytes : (l : List ℕ) → length l ≤ 16 → Bytes l →
+    horner (λ r. get_or l r 0 * 2 ^ 120) (length l) ≡ of_big_endian l * 2 ^ (128 - 8 * length l)
+unfolding horner
+from-bytes [] fits small = refl
+from-bytes (b ∷ l) fits small =
+    let m : ℕ = length l in
+    let N : ℕ = of_big_endian l in
+    let e : ℕ = 120 - 8 * m in
+    let rest : N < 2 ^ (8 * m) = number-small l (others small) in
+    let under : N * 2 ^ e < 2 ^ 120 = mul-two-pow-lt-two-pow (8 * m) e 120 N rest (omega fits) in
+    let eight : N * 2 ^ (128 - 8 * m) ≡ N * 2 ^ e * 2 ^ 8 =
+      ap (λ k. N * 2 ^ k) {y = e + 8} (omega fits) ∙ ap (λ p. N * p) (pow-add 2 e 8)
+      ∙ sym (mul_assoc N (2 ^ e) (2 ^ 8)) in
+    let top : 2 ^ 120 ≡ 256 ^ m * 2 ^ e =
+      ap (λ k. 2 ^ k) {x = 120} {y = 8 * m + e} (omega fits) ∙ pow-add 2 (8 * m) e
+      ∙ ap (λ p. p * 2 ^ e) (sym (pow-256 m)) in
+      ap (λ h. bit_xor (V h 8) (b * 2 ^ 120)) (from-bytes l (omega fits) (others small) ∙ eight)
+      ∙ ap (λ h. bit_xor h (b * 2 ^ 120)) (V-down (N * 2 ^ e) 8)
+      ∙ bit_xor_comm (N * 2 ^ e) (b * 2 ^ 120)
+      ∙ mul-two-pow-bit_xor 120 b (N * 2 ^ e) under
+      ∙ ap (λ p. b * p + N * 2 ^ e) top
+      ∙ ap (λ q. q + N * 2 ^ e) (sym (mul_assoc b (256 ^ m) (2 ^ e)))
+      ∙ sym (add-mul (b * 256 ^ m) N (2 ^ e))
+      ∙ ap (λ k. (b * 256 ^ m + N) * 2 ^ k) {x = e} (omega fits)
+
+pub block-of-bytes : (f : ℕ → ℕ) → ((i : ℕ) → f i < 256) → horner (λ q. f q * 2 ^ 120) 16 ≡ of_big_endian (sixteen f)
+unfolding horner
+block-of-bytes f small =
+    from-bytes (sixteen f) omega
+      (one-more (small 0) (one-more (small 1) (one-more (small 2) (one-more (small 3)
+        (one-more (small 4) (one-more (small 5) (one-more (small 6) (one-more (small 7)
+        (one-more (small 8) (one-more (small 9) (one-more (small 10) (one-more (small 11)
+        (one-more (small 12) (one-more (small 13) (one-more (small 14) (one-more (small 15) no-bytes))))))))))))))))
+    ∙ omega
+
+-- ---- One product
+
+bytes-small : (n X : ℕ) → Bytes (big_endian n X)
+bytes-small zero X = no-bytes
+bytes-small (suc n) X = one-more omega (bytes-small n X)
+
+pub byte-small : (X r : ℕ) → byte X r < 256
+byte-small X r = (bytes-small 16 X).each r
+
+pub byte-xor : (X Y r : ℕ) → byte (bit_xor X Y) r ≡ bit_xor (byte X r) (byte Y r)
+byte-xor X Y r = each 16 r
+  where
+    each : (n r : ℕ) →
+        get_or (big_endian n (bit_xor X Y)) r 0 ≡ bit_xor (get_or (big_endian n X) r 0) (get_or (big_endian n Y) r 0)
+    each zero r = refl
+    each (suc n) zero =
+        ap (λ q. q % 256) (bit_xor-div-two-pow (8 * n) X Y)
+        ∙ bit_xor-mod-two-pow 8 (X / 2 ^ (8 * n)) (Y / 2 ^ (8 * n))
+    each (suc n) (suc r) = each n r
+
+pub size : {X : ℕ} (n : ℕ) → length (big_endian n X) ≡ n
+size zero = refl
+size (suc n) = ap suc (size n)
+
+pub number-again : (n X : ℕ) → of_big_endian (big_endian n X) ≡ X % 2 ^ (8 * n)
+number-again zero X = omega
+number-again (suc n) X =
+    let p : ℕ = 2 ^ (8 * n) in
+    let q : ℕ = X / p in
+    let low : ℕ = p * (q % 256) + X % p in
+    let up : 2 ^ (8 * suc n) ≡ p * 256 = ap (λ e. 2 ^ e) {y = 8 * n + 8} omega ∙ pow-add 2 (8 * n) 8 in
+    let parts : X ≡ p * 256 * (q / 256) + low =
+      sym (div-add-mod X p)
+      ∙ ap (λ d. p * d + X % p) (sym (div-add-mod q 256))
+      ∙ ap (λ d. d + X % p)
+          (mul-add p (256 * (q / 256)) (q % 256) ∙ ap (λ d. d + p * (q % 256)) (sym (mul_assoc p 256 (q / 256))))
+      ∙ add_assoc (p * 256 * (q / 256)) (p * (q % 256)) (X % p) in
+    let most : p * (q % 256) ≤ p * 255 = mul-le-mul_left p omega in
+    let under : low < p * 256 = omega (most, mod-lt X (two-pow-pos (8 * n))) in
+      ap₂ (λ a r. q % 256 * a + r) (ap (λ n. 256 ^ n) (size n) ∙ pow-256 n) (number-again n X)
+      ∙ ap (λ a. a + X % p) (mul_comm (q % 256) p)
+      ∙ sym (mod-eq_of_lt under)
+      ∙ sym (mul-add-mod_self_left (p * 256) (q / 256) low)
+      ∙ ap₂ (λ a m. a % m) (sym parts) (sym up)
+
+bytes-again : (X : ℕ) → X < 2 ^ 128 → horner (λ r. byte X r * 2 ^ 120) 16 ≡ X
+bytes-again X small =
+    from-bytes (big_endian 16 X) omega (bytes-small 16 X)
+    ∙ ap (λ N. N * 1) (number-again 16 X)
+    ∙ omega small
+
+-- Row r has byte r of the products of each byte of a block. The sum of the rows, each moved to its place, is the
+-- product of the block.
+pub product : (f : ℕ → ℕ) (P : ℕ) → ((i : ℕ) → f i < 256) → P < 2 ^ 128 →
+    horner (λ r. of_big_endian (sixteen (λ q. byte (times (f q * 2 ^ 120) P) r))) 16
+      ≡ times (of_big_endian (sixteen f)) P
+product f P small small_P =
+    let T : ℕ → ℕ = λ q. times (f q * 2 ^ 120) P in
+    let front : (q : ℕ) → f q * 2 ^ 120 < 2 ^ 128 = λ q. omega (small q) in
+      horner-same (λ r. of_big_endian (sixteen (λ q. byte (T q) r))) (λ r. horner (λ q. byte (T q) r * 2 ^ 120) 16) 16
+        (λ r below. sym (block-of-bytes (λ q. byte (T q) r) (λ q. byte-small (T q) r)))
+      ∙ horner-swap (λ r q. byte (T q) r * 2 ^ 120) 16 16
+      ∙ horner-same (λ q. horner (λ r. byte (T q) r * 2 ^ 120) 16) T 16
+          (λ q below. bytes-again (T q) (Z-small (f q * 2 ^ 120) P 128 small_P))
+      ∙ horner-times (λ q. f q * 2 ^ 120) P 16 front small_P
+      ∙ ap (λ X. times X P) (block-of-bytes f small)

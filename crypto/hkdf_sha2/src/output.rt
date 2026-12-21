@@ -1,0 +1,20 @@
+// Copyright 2026 The openssl-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Writing a block into the output.
+
+ghost { from native.List use drop, take };
+
+/// Writes the start of `block` into `okm`, after its first `done` bytes, up to the end of either.
+/// Returns how many bytes of `okm` are done then.
+pub(crate) fn put(okm: &mut [u8], done: usize, block: &[u8]) -> usize
+    requires { done ≤ length okm.old }
+    ensures size { result ≡ min (done + length block.now) (length okm.old) }
+    ensures length { length okm.new ≡ length okm.old }
+    ensures value { take result okm.new ≡ take done okm.old ++ take (result - done) block.now }
+{
+    let room = okm.len() - done;
+    let n = if block.len() < room { block.len() } else { room };
+    okm.split_at_mut(done).1.split_at_mut(n).0.copy_from_slice(block.split_at(n).0);
+    done + n
+}

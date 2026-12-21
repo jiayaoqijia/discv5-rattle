@@ -1,0 +1,12 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The standard is `Rattle.aes_core.specs.Fips`. `Layout` says how the code keeps 16 blocks and the round keys. `Lemmas`
+-- is for proofs that build on this crate.
+
+pub mod Layout
+pub mod Lemmas
+pub from Layout use *
+pub from Rattle.aes_core.specs.Fips use mix_columns, shift_rows, sub_bytes, sum, xtimes
+pub from Rattle.aes_core.specs.Internal use bytes
+pub from std.Bool use false, not

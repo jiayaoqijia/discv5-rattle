@@ -1,0 +1,326 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The code works on 8 bytes at once. These lemmas say what each operation on a word does to one byte of it.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.aes_core.specs.Internal use byte, linear, rep
+from native.Bits use
+    bit_and-div-two-pow, bit_and-le_right, bit_and-mod-two-pow, bit_or-div-two-pow, bit_or-mod-two-pow,
+    bit_xor-div-two-pow, bit_xor-mod-two-pow, eq_of_test_bit-eq, test_bit, test_bit-bit_and, test_bit-div-two-pow,
+    test_bit-mod-two-pow, test_bit-mul-two-pow, test_bit_of_lt-two-pow, zero-test_bit
+from native.Bool use leb, ltb
+from std.Bool use false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+pub byte-and : (j a b : ℕ) → byte j (bit_and a b) ≡ bit_and (byte j a) (byte j b)
+unfolding byte
+byte-and j a b = ap (λ n. n % 2 ^ 8) (bit_and-div-two-pow (8 * j) a b) ∙ bit_and-mod-two-pow 8 _ _
+
+pub byte-or : (j a b : ℕ) → byte j (bit_or a b) ≡ bit_or (byte j a) (byte j b)
+unfolding byte
+byte-or j a b = ap (λ n. n % 2 ^ 8) (bit_or-div-two-pow (8 * j) a b) ∙ bit_or-mod-two-pow 8 _ _
+
+pub byte-xor : (j a b : ℕ) → byte j (bit_xor a b) ≡ bit_xor (byte j a) (byte j b)
+unfolding byte
+byte-xor j a b = ap (λ n. n % 2 ^ 8) (bit_xor-div-two-pow (8 * j) a b) ∙ bit_xor-mod-two-pow 8 _ _
+
+pub byte-small : (j w : ℕ) → byte j w < 256
+unfolding byte
+byte-small j w = omega
+
+-- Bit i of byte j is bit 8j + i of the word.
+pub bit_of-byte : (j w i : ℕ) → test_bit (byte j w) i ≡ (ltb i 8 && test_bit w (8 * j + i))
+unfolding byte
+bit_of-byte j w i =
+    test_bit-mod-two-pow 8 (w / 2 ^ (8 * j)) i ∙ ap (λ b. ltb i 8 && b) (test_bit-div-two-pow (8 * j) w i)
+
+-- ---- Masks
+
+pub eight : (P : ℕ → Type 0) → P 0 → P 1 → P 2 → P 3 → P 4 → P 5 → P 6 → P 7 → (j : ℕ) → j < 8 → P j
+eight P p0 p1 p2 p3 p4 p5 p6 p7 zero below = p0
+eight P p0 p1 p2 p3 p4 p5 p6 p7 (suc zero) below = p1
+eight P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc zero)) below = p2
+eight P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc zero))) below = p3
+eight P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc zero)))) below = p4
+eight P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc zero))))) below = p5
+eight P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc (suc zero)))))) below = p6
+eight P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc (suc (suc zero))))))) below = p7
+eight P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc (suc (suc (suc j)))))))) below = absurd omega
+
+pub byte-rep : (m j : ℕ) → m < 256 → j < 8 → byte j (rep m) ≡ m
+unfolding byte
+byte-rep m j small below =
+    eight (λ i. rep m / 2 ^ (8 * i) % 2 ^ 8 ≡ m) omega omega omega omega omega omega omega omega j below
+
+-- A mask `m` that is a multiple of 2 ^ k has its low k bits clear.
+low-clear : (m k i : ℕ) → m % 2 ^ k ≡ 0 → i < k → test_bit m i ≡ false
+low-clear m k i clear below =
+    let low : test_bit (m % 2 ^ k) i ≡ (ltb i k && test_bit m i) = test_bit-mod-two-pow k m i in
+    let none : test_bit (m % 2 ^ k) i ≡ false = ap (λ n. test_bit n i) clear ∙ zero-test_bit i in
+    let yes : ltb i k ≡ true = grind in grind_qf only (low, none, yes)
+
+-- Bit 8j + i of the repeated mask.
+bit_of-rep : (m j i : ℕ) → m < 256 → j < 8 → i < 8 → test_bit (rep m) (8 * j + i) ≡ test_bit m i
+bit_of-rep m j i small below in_byte =
+    let yes : ltb i 8 ≡ true = grind in
+      ap (λ b. b && test_bit (rep m) (8 * j + i)) (sym yes)
+      ∙ sym (bit_of-byte j (rep m) i)
+      ∙ ap (λ n. test_bit n i) (byte-rep m j small below)
+
+-- The same where the byte ends, so for bit i - 8 of the next byte, which is clear if the low k bits of the mask are.
+bit_of-rep-next : (m k j i : ℕ) → m < 256 → m % 2 ^ k ≡ 0 → j < 8 → 8 ≤ i → i < 8 + k → k ≤ 8 →
+    test_bit (rep m) (8 * j + i) ≡ false
+bit_of-rep-next m k j i small clear below past near few =
+    let case : (suc j < 8) ⊎ (suc j ≡ 8) = omega in
+    elim case [
+      | inl inside ↦
+        let at : 8 * j + i ≡ 8 * suc j + (i - 8) = omega in
+          ap (test_bit (rep m)) at ∙ bit_of-rep m (suc j) (i - 8) small inside omega ∙ low-clear m k (i - 8) clear omega
+      | inr last ↦ test_bit_of_lt-two-pow 64 (rep m) (8 * j + i) omega omega
+    ]
+
+-- A shift to the right of what a mask lets through stays in each byte, if the mask has no bit that would leave.
+
+shr-left : (k m j x i : ℕ) →
+    test_bit (byte j (bit_and x (rep m) / 2 ^ k)) i
+    ≡ (ltb i 8 && (test_bit x (8 * j + (k + i)) && test_bit (rep m) (8 * j + (k + i))))
+shr-left k m j x i =
+    let at : k + (8 * j + i) ≡ 8 * j + (k + i) = omega in
+      bit_of-byte j (bit_and x (rep m) / 2 ^ k) i
+      ∙ ap (λ b. ltb i 8 && b)
+          (test_bit-div-two-pow k (bit_and x (rep m)) (8 * j + i)
+          ∙ ap (test_bit (bit_and x (rep m))) at
+          ∙ test_bit-bit_and x (rep m) (8 * j + (k + i)))
+
+shr-right : (k m j x i : ℕ) →
+    test_bit (bit_and (byte j x) m / 2 ^ k) i
+    ≡ ((ltb (k + i) 8 && test_bit x (8 * j + (k + i))) && test_bit m (k + i))
+shr-right k m j x i =
+    test_bit-div-two-pow k (bit_and (byte j x) m) i
+    ∙ test_bit-bit_and (byte j x) m (k + i)
+    ∙ ap (λ b. b && test_bit m (k + i)) (bit_of-byte j x (k + i))
+
+shr-bit : (k m j x i : ℕ) → k ≤ 8 → m < 256 → m % 2 ^ k ≡ 0 → j < 8 →
+    test_bit (byte j (bit_and x (rep m) / 2 ^ k)) i ≡ test_bit (bit_and (byte j x) m / 2 ^ k) i
+shr-bit k m j x i few small clear below =
+    let case : (k + i < 8) ⊎ ((8 ≤ k + i) × (i < 8) ⊎ (8 ≤ i)) = omega in
+    let left : _ ≡ _ = shr-left k m j x i in
+    let right : _ ≡ _ = shr-right k m j x i in
+    elim case [
+      | inl inside ↦
+        let same : test_bit (rep m) (8 * j + (k + i)) ≡ test_bit m (k + i) =
+          bit_of-rep m j (k + i) small below inside in
+        let one : ltb i 8 ≡ true = grind in
+        let two : ltb (k + i) 8 ≡ true = grind in grind_qf only (left, right, same, one, two)
+      | inr (inl past) ↦
+        let none : test_bit (rep m) (8 * j + (k + i)) ≡ false =
+          bit_of-rep-next m k j (k + i) small clear below past.0 omega few in
+        let two : ltb (k + i) 8 ≡ false = grind in grind_qf only (left, right, none, two)
+      | inr (inr out) ↦
+        let one : ltb i 8 ≡ false = grind in
+        let two : ltb (k + i) 8 ≡ false = grind in grind_qf only (left, right, one, two)
+    ]
+
+pub byte-shr : (k m j x : ℕ) → k ≤ 8 → m < 256 → m % 2 ^ k ≡ 0 → j < 8 →
+    byte j (bit_and x (rep m) / 2 ^ k) ≡ bit_and (byte j x) m / 2 ^ k
+byte-shr k m j x few small clear below = eq_of_test_bit-eq _ _ (λ i. shr-bit k m j x i few small clear below)
+
+-- A shift to the left, seen through such a mask.
+
+shl-left : (k j x i : ℕ) → k ≤ i → i < 8 → j < 8 →
+    test_bit (byte j (x * 2 ^ k % 2 ^ 64)) i ≡ test_bit x (8 * j + (i - k))
+shl-left k j x i past inside below =
+    let one : ltb i 8 ≡ true = grind in
+    let two : ltb (8 * j + i) 64 ≡ true = grind in
+    let three : leb k (8 * j + i) ≡ true = grind in
+    let at : 8 * j + i - k ≡ 8 * j + (i - k) = omega in
+      bit_of-byte j (x * 2 ^ k % 2 ^ 64) i
+      ∙ ap (λ b. b && test_bit (x * 2 ^ k % 2 ^ 64) (8 * j + i)) one
+      ∙ test_bit-mod-two-pow 64 (x * 2 ^ k) (8 * j + i)
+      ∙ ap (λ b. b && test_bit (x * 2 ^ k) (8 * j + i)) two
+      ∙ test_bit-mul-two-pow k x (8 * j + i)
+      ∙ ap (λ b. b && test_bit x (8 * j + i - k)) three
+      ∙ ap (test_bit x) at
+
+shl-right : (k j x i : ℕ) → k ≤ i → i < 8 →
+    test_bit (byte j x * 2 ^ k % 2 ^ 8) i ≡ test_bit x (8 * j + (i - k))
+shl-right k j x i past inside =
+    let one : ltb i 8 ≡ true = grind in
+    let two : leb k i ≡ true = grind in
+    let three : ltb (i - k) 8 ≡ true = grind in
+      test_bit-mod-two-pow 8 (byte j x * 2 ^ k) i
+      ∙ ap (λ b. b && test_bit (byte j x * 2 ^ k) i) one
+      ∙ test_bit-mul-two-pow k (byte j x) i
+      ∙ ap (λ b. b && test_bit (byte j x) (i - k)) two
+      ∙ bit_of-byte j x (i - k)
+      ∙ ap (λ b. b && test_bit x (8 * j + (i - k))) three
+
+shl-bit : (k m j x i : ℕ) → m < 256 → m % 2 ^ k ≡ 0 → j < 8 →
+    test_bit (bit_and (byte j (x * 2 ^ k % 2 ^ 64)) m) i ≡ test_bit (bit_and (byte j x * 2 ^ k % 2 ^ 8) m) i
+shl-bit k m j x i small clear below =
+    let case : (i < k) ⊎ ((k ≤ i) × (i < 8) ⊎ (8 ≤ i)) = omega in
+    let left : _ ≡ _ = test_bit-bit_and (byte j (x * 2 ^ k % 2 ^ 64)) m i in
+    let right : _ ≡ _ = test_bit-bit_and (byte j x * 2 ^ k % 2 ^ 8) m i in
+    elim case [
+      | inl low ↦ let none : test_bit m i ≡ false = low-clear m k i clear low in grind_qf only (left, right, none)
+      | inr (inl mid) ↦
+        let one : _ ≡ _ = shl-left k j x i mid.0 mid.1 below in
+        let two : _ ≡ _ = shl-right k j x i mid.0 mid.1 in grind_qf only (left, right, one, two)
+      | inr (inr out) ↦
+        let none : test_bit m i ≡ false = test_bit_of_lt-two-pow 8 m i small out in grind_qf only (left, right, none)
+    ]
+
+pub byte-shl : (k m j x : ℕ) → m < 256 → m % 2 ^ k ≡ 0 → j < 8 →
+    bit_and (byte j (x * 2 ^ k % 2 ^ 64)) m ≡ bit_and (byte j x * 2 ^ k % 2 ^ 8) m
+byte-shl k m j x small clear below = eq_of_test_bit-eq _ _ (λ i. shl-bit k m j x i small clear below)
+
+-- ---- The same shifts without a mask, where the bits that would leave a byte are known to be clear
+
+pub byte-shr-clean : (k j x : ℕ) → k ≤ 8 → x < 2 ^ 64 → ((i : ℕ) → i < 8 → byte i x % 2 ^ k ≡ 0) → j < 8 →
+    byte j (x / 2 ^ k) ≡ byte j x / 2 ^ k
+byte-shr-clean k j x few small clear below = eq_of_test_bit-eq _ _ bit
+  where
+    none : (i : ℕ) → 8 ≤ k + i → i < 8 → test_bit x (8 * j + (k + i)) ≡ false
+    none i past inside =
+        let case : (suc j < 8) ⊎ (suc j ≡ 8) = omega in
+        elim case [
+          | inl more ↦
+            let at : 8 * j + (k + i) ≡ 8 * suc j + (k + i - 8) = omega in
+            let yes : ltb (k + i - 8) 8 ≡ true = grind in
+              ap (test_bit x) at
+              ∙ ap (λ b. b && test_bit x (8 * suc j + (k + i - 8))) (sym yes)
+              ∙ sym (bit_of-byte (suc j) x (k + i - 8))
+              ∙ low-clear (byte (suc j) x) k (k + i - 8) (clear (suc j) more) omega
+          | inr last ↦ test_bit_of_lt-two-pow 64 x (8 * j + (k + i)) small omega
+        ]
+    bit : (i : ℕ) → test_bit (byte j (x / 2 ^ k)) i ≡ test_bit (byte j x / 2 ^ k) i
+    bit i =
+        let at : k + (8 * j + i) ≡ 8 * j + (k + i) = omega in
+        let left : test_bit (byte j (x / 2 ^ k)) i ≡ (ltb i 8 && test_bit x (8 * j + (k + i))) =
+          bit_of-byte j (x / 2 ^ k) i
+          ∙ ap (λ b. ltb i 8 && b) (test_bit-div-two-pow k x (8 * j + i) ∙ ap (test_bit x) at) in
+        let right : test_bit (byte j x / 2 ^ k) i ≡ (ltb (k + i) 8 && test_bit x (8 * j + (k + i))) =
+          test_bit-div-two-pow k (byte j x) i ∙ bit_of-byte j x (k + i) in
+        let case : (k + i < 8) ⊎ ((8 ≤ k + i) × (i < 8) ⊎ (8 ≤ i)) = omega in
+        elim case [
+          | inl inside ↦
+            let one : ltb i 8 ≡ true = grind in
+            let two : ltb (k + i) 8 ≡ true = grind in grind_qf only (left, right, one, two)
+          | inr (inl past) ↦
+            let gone : _ ≡ _ = none i past.0 past.1 in
+            let two : ltb (k + i) 8 ≡ false = grind in grind_qf only (left, right, gone, two)
+          | inr (inr out) ↦
+            let one : ltb i 8 ≡ false = grind in
+            let two : ltb (k + i) 8 ≡ false = grind in grind_qf only (left, right, one, two)
+        ]
+
+pub byte-shl-clean : (k j x : ℕ) → k ≤ 8 → ((i : ℕ) → i < 8 → byte i x < 2 ^ (8 - k)) → j < 8 →
+    byte j (x * 2 ^ k % 2 ^ 64) ≡ byte j x * 2 ^ k
+byte-shl-clean k j x few clear below = eq_of_test_bit-eq _ _ bit
+  where
+    none : (i : ℕ) → i < k → (leb k (8 * j + i) && test_bit x (8 * j + i - k)) ≡ false
+    none i low =
+        let case : (j ≡ 0) ⊎ (0 < j) = omega in
+        elim case [
+          | inl start ↦ let no : leb k (8 * j + i) ≡ false = grind in ap (λ b. b && test_bit x (8 * j + i - k)) no
+          | inr later ↦
+            let at : 8 * j + i - k ≡ 8 * (j - 1) + (8 + i - k) = omega in
+            let one : leb k (8 * j + i) ≡ true = grind in
+            let two : ltb (8 + i - k) 8 ≡ true = grind in
+            let gone : test_bit (byte (j - 1) x) (8 + i - k) ≡ false =
+              test_bit_of_lt-two-pow (8 - k) _ (8 + i - k) (clear (j - 1) omega) omega in
+              ap (λ b. b && test_bit x (8 * j + i - k)) one
+              ∙ ap (test_bit x) at
+              ∙ ap (λ b. b && test_bit x (8 * (j - 1) + (8 + i - k))) (sym two)
+              ∙ sym (bit_of-byte (j - 1) x (8 + i - k))
+              ∙ gone
+        ]
+    bit : (i : ℕ) → test_bit (byte j (x * 2 ^ k % 2 ^ 64)) i ≡ test_bit (byte j x * 2 ^ k) i
+    bit i =
+        let left : test_bit (byte j (x * 2 ^ k % 2 ^ 64)) i
+            ≡ (ltb i 8 && (ltb (8 * j + i) 64 && (leb k (8 * j + i) && test_bit x (8 * j + i - k)))) =
+          bit_of-byte j (x * 2 ^ k % 2 ^ 64) i
+          ∙ ap (λ b. ltb i 8 && b)
+              (test_bit-mod-two-pow 64 (x * 2 ^ k) (8 * j + i)
+              ∙ ap (λ b. ltb (8 * j + i) 64 && b) (test_bit-mul-two-pow k x (8 * j + i))) in
+        let right : test_bit (byte j x * 2 ^ k) i ≡ (leb k i && test_bit (byte j x) (i - k)) =
+          test_bit-mul-two-pow k (byte j x) i in
+        let case : (i < k) ⊎ ((k ≤ i) × (i < 8) ⊎ (8 ≤ i)) = omega in
+        elim case [
+          | inl low ↦
+            let gone : _ ≡ _ = none i low in
+            let three : ltb (8 * j + i) 64 ≡ true = grind in
+            let two : leb k i ≡ false = grind in grind_qf only (left, right, gone, two, three)
+          | inr (inl mid) ↦
+            let same : test_bit (byte j x) (i - k) ≡ (ltb (i - k) 8 && test_bit x (8 * j + (i - k))) =
+              bit_of-byte j x (i - k) in
+            let at : 8 * j + i - k ≡ 8 * j + (i - k) = omega in
+            let moved : test_bit x (8 * j + i - k) ≡ test_bit x (8 * j + (i - k)) = ap (test_bit x) at in
+            let one : ltb i 8 ≡ true = grind in
+            let two : ltb (8 * j + i) 64 ≡ true = grind in
+            let three : leb k (8 * j + i) ≡ true = grind in
+            let four : leb k i ≡ true = grind in
+            let five : ltb (i - k) 8 ≡ true = grind in
+              grind_qf only (left, right, same, moved, one, two, three, four, five)
+          | inr (inr out) ↦
+            let one : ltb i 8 ≡ false = grind in
+            let gone : test_bit (byte j x) (i - k) ≡ false =
+              test_bit_of_lt-two-pow (8 - k) _ (i - k) (clear j below) omega in
+              grind_qf only (left, right, one, gone)
+        ]
+
+-- ---- One step of a computation on words, as one on byte j. `m` is the byte that the mask `h` repeats.
+
+pub and_of : {j a b a' b' : ℕ} → byte j a ≡ a' → byte j b ≡ b' → byte j (bit_and a b) ≡ bit_and a' b'
+and_of {j} {a} {b} p q = byte-and j a b ∙ ap₂ bit_and p q
+
+pub or_of : {j a b a' b' : ℕ} → byte j a ≡ a' → byte j b ≡ b' → byte j (bit_or a b) ≡ bit_or a' b'
+or_of {j} {a} {b} p q = byte-or j a b ∙ ap₂ bit_or p q
+
+pub xor_of : {j a b a' b' : ℕ} → byte j a ≡ a' → byte j b ≡ b' → byte j (bit_xor a b) ≡ bit_xor a' b'
+xor_of {j} {a} {b} p q = byte-xor j a b ∙ ap₂ bit_xor p q
+
+pub mask_of : {j h : ℕ} (m : ℕ) → h ≡ rep m → m < 256 → j < 8 → byte j h ≡ m
+mask_of {j} m is small below = ap (byte j) is ∙ byte-rep m j small below
+
+pub shr_of : {j x x' h : ℕ} (k m : ℕ) → h ≡ rep m → k ≤ 8 → m < 256 → m % 2 ^ k ≡ 0 → j < 8 → byte j x ≡ x' →
+    byte j (bit_and x h / 2 ^ k) ≡ bit_and x' m / 2 ^ k
+shr_of {j} {x} k m is few small clear below p =
+    ap (λ n. byte j (bit_and x n / 2 ^ k)) is ∙ byte-shr k m j x few small clear below ∙ ap (λ n. bit_and n m / 2 ^ k) p
+
+pub shl_of : {j x x' h : ℕ} (k m : ℕ) → h ≡ rep m → m < 256 → m % 2 ^ k ≡ 0 → j < 8 → byte j x ≡ x' →
+    byte j (bit_and (x * 2 ^ k % 2 ^ 64) h) ≡ bit_and (x' * 2 ^ k % 2 ^ 8) m
+shl_of {j} {x} k m is small clear below p =
+    byte-and j (x * 2 ^ k % 2 ^ 64) _
+    ∙ ap (bit_and (byte j (x * 2 ^ k % 2 ^ 64))) (mask_of m is small below)
+    ∙ byte-shl k m j x small clear below
+    ∙ ap (λ n. bit_and (n * 2 ^ k % 2 ^ 8) m) p
+
+-- A mask that keeps only bits that a shift to the left leaves in their byte.
+pub low_of : {j x x' h : ℕ} (k m : ℕ) → h ≡ rep m → k ≤ 8 → m < 2 ^ (8 - k) → m < 256 → j < 8 → byte j x ≡ x' →
+    byte j (bit_and x h * 2 ^ k % 2 ^ 64) ≡ bit_and x' m * 2 ^ k
+low_of {j} {x} {h = h} k m is few fits small below p =
+    byte-shl-clean k j (bit_and x h) few
+      (λ i inside.
+        let at : byte i (bit_and x h) ≡ bit_and (byte i x) m = and_of refl (mask_of m is small inside) in
+          omega (at, bit_and-le_right (byte i x) m))
+      below
+    ∙ ap (λ n. n * 2 ^ k) (and_of p (mask_of m is small below))
+
+pub linear-masks : (j : ℕ) → j < 8 → (m0 m1 m2 m3 m4 m5 m6 m7 x : ℕ) →
+    (m0 < 256) × (m1 < 256) × (m2 < 256) × (m3 < 256) × (m4 < 256) × (m5 < 256) × (m6 < 256) × (m7 < 256) →
+    linear (byte j (rep m0)) (byte j (rep m1)) (byte j (rep m2)) (byte j (rep m3)) (byte j (rep m4)) (byte j (rep m5))
+        (byte j (rep m6)) (byte j (rep m7)) x
+      ≡ linear m0 m1 m2 m3 m4 m5 m6 m7 x
+linear-masks j below m0 m1 m2 m3 m4 m5 m6 m7 x small =
+    let at : (m : ℕ) → m < 256 → byte j (rep m) ≡ m = λ m s. byte-rep m j s below in
+      ap (λ m. linear m _ _ _ _ _ _ _ x) (at m0 small.0)
+      ∙ ap (λ m. linear m0 m _ _ _ _ _ _ x) (at m1 small.1)
+      ∙ ap (λ m. linear m0 m1 m _ _ _ _ _ x) (at m2 small.2)
+      ∙ ap (λ m. linear m0 m1 m2 m _ _ _ _ x) (at m3 small.3)
+      ∙ ap (λ m. linear m0 m1 m2 m3 m _ _ _ x) (at m4 small.4)
+      ∙ ap (λ m. linear m0 m1 m2 m3 m4 m _ _ x) (at m5 small.5)
+      ∙ ap (λ m. linear m0 m1 m2 m3 m4 m5 m _ x) (at m6 small.6)
+      ∙ ap (λ m. linear m0 m1 m2 m3 m4 m5 m6 m x) (at m7 small.7)

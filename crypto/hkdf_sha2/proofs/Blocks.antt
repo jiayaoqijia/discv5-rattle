@@ -1,0 +1,112 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Lemmas on the salt of Extract and the blocks of Expand, for any HMAC.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.hkdf_sha2.specs.Internal use Filled
+from Rattle.hkdf_sha2.specs.Rfc use blocks, ceil_div, expand, extract, or_zeros, t
+from Rattle.hmac_sha2.specs.Fips use filled, hmac, key0, mac
+from native.Bool use leb
+from native.List use
+    drop, length, length-append, length-replicate, length-take_of_le, replicate, replicate-append-replicate, take,
+    take-append, take_left, take_of_length-le
+from native.Nat use div-eq_of_lt-le, mul_comm
+from std.Bool use cond, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- What two splits and a copy leave of the output.
+pub put-is : (old block new : List ℕ) (done n : ℕ) → done ≤ length old → n ≤ length block →
+    new ≡ take done old ++ (take n block ++ drop n (drop done old)) →
+    take (done + n) new ≡ take done old ++ take (done + n - done) block
+put-is old block new done n below fits is =
+    let size : length (take done old ++ take n block) ≡ done + n =
+      length-append (take done old) (take n block)
+      ∙ omega (length-take_of_le done old below, length-take_of_le n block fits) in
+    let same : n ≡ done + n - done = omega in
+      ap (take (done + n)) (is ∙ sym (append_assoc (take done old) (take n block) (drop n (drop done old))))
+      ∙ ap (λ m. take m ((take done old ++ take n block) ++ drop n (drop done old))) (sym size)
+      ∙ take_left (take done old ++ take n block) (drop n (drop done old))
+      ∙ ap (λ m. take done old ++ take m block) same
+
+-- An empty salt and one of zeros give HMAC the same key, which is a block of zeros.
+key0-zeros : (H : List ℕ → List ℕ) (B n : ℕ) → n ≤ B → key0 H B (replicate n 0) ≡ replicate B 0
+unfolding key0
+key0-zeros H B n fits =
+    let size : length (replicate n 0) ≡ n = length-replicate n 0 in
+    let short : leb (length (replicate n 0)) B ≡ true = grind (size) in
+    let all : n + (B - n) ≡ B = omega in
+      ap (λ b. filled B (cond b (replicate n 0) (H (replicate n 0)))) short
+      ∙ ap (λ m. replicate n 0 ++ replicate (B - m) 0) size
+      ∙ replicate-append-replicate n (B - n) 0
+      ∙ ap (λ m. replicate m 0) all
+
+pub salted : (H : List ℕ → List ℕ) (B HashLen : ℕ) (salt ikm : List ℕ) → HashLen ≤ B →
+    hmac H B salt ikm ≡ extract (hmac H B) HashLen salt ikm
+unfolding replicate
+salted H B HashLen (byte ∷ bytes) ikm fits = refl
+salted H B HashLen [] ikm fits =
+    ap (λ k. mac H k ikm) (key0-zeros H B 0 omega ∙ sym (key0-zeros H B HashLen fits))
+
+pub start : (M : List ℕ → List ℕ → List ℕ) (HashLen : ℕ) (prk info prev okm : List ℕ) → 0 < HashLen →
+    Filled M HashLen prk info 0 0 prev okm
+unfolding blocks
+start M HashLen prk info prev okm some = record {
+  count = omega;
+  needed = omega;
+  last = λ none. absurd omega;
+  size = omega;
+  written = refl;
+}
+
+pub next : (M : List ℕ → List ℕ → List ℕ) (HashLen : ℕ) (prk info : List ℕ) (n done done2 : ℕ)
+    (prev okm new okm2 : List ℕ) → Filled M HashLen prk info n done prev okm → done < length okm →
+    new ≡ t M prk info (suc n) → length new ≡ HashLen → done2 ≡ min (done + length new) (length okm) →
+    length okm2 ≡ length okm → take done2 okm2 ≡ take done okm ++ take (done2 - done) new →
+    Filled M HashLen prk info (suc n) done2 new okm2
+unfolding blocks
+next M HashLen prk info n done done2 prev okm new okm2 so_far more is_new size is_done2 same is_okm2 =
+    let full : done ≡ HashLen * n = omega (so_far.count, more) in
+    let before : List ℕ = blocks M prk info n in
+    let whole : length before ≡ done = so_far.size ∙ sym full in
+      record {
+        count = omega (is_done2, size, same, full);
+        needed = omega (full, more, same);
+        last = λ _. is_new;
+        size = length-append before (t M prk info (suc n)) ∙ omega (so_far.size, ap length is_new, size);
+        written =
+          is_okm2
+          ∙ ap (λ front. front ++ take (done2 - done) new)
+              (so_far.written ∙ take_of_length-le before (omega (whole))
+              ∙ sym (take_of_length-le before (omega (whole, is_done2, size, more))))
+          ∙ ap (λ m. take done2 before ++ take (done2 - m) new) (sym whole)
+          ∙ ap (λ block. take done2 before ++ take (done2 - length before) block) is_new
+          ∙ sym (take-append done2 before (t M prk info (suc n)));
+      }
+
+pub finished : (M : List ℕ → List ℕ → List ℕ) (HashLen : ℕ) (prk info : List ℕ) (n done : ℕ) (prev okm : List ℕ) →
+    Filled M HashLen prk info n done prev okm → length okm ≤ done → okm ≡ expand M HashLen prk info (length okm)
+unfolding expand
+finished M HashLen prk info n done prev okm so_far all =
+    let end : done ≡ length okm = omega (so_far.count, all) in
+    let turned : n * HashLen ≡ HashLen * n = mul_comm n HashLen in
+    let blocks_needed : ceil_div (length okm) HashLen ≡ n =
+      div-eq_of_lt-le {k = n} HashLen {m = length okm + (HashLen - 1)} (omega (turned, so_far.needed, so_far.count, all))
+        (omega (turned, so_far.needed, so_far.count, all)) in
+      sym (take_of_length-le okm (omega end))
+      ∙ so_far.written
+      ∙ ap (λ m. take m (blocks M prk info n)) end
+      ∙ ap (λ m. take (length okm) (blocks M prk info m)) (sym blocks_needed)
+
+-- T(0) is empty, and each T(n) is the MAC of the last one, the info and n.
+pub t-none : (M : List ℕ → List ℕ → List ℕ) (prk info : List ℕ) (n : ℕ) → n ≤ 0 → [] ≡ t M prk info n
+unfolding t
+t-none M prk info zero none = refl
+t-none M prk info (suc n) none = absurd omega
+
+pub t-next : (M : List ℕ → List ℕ → List ℕ) (prk info : List ℕ) (n count : ℕ) → count ≡ n + 1 →
+    M prk (t M prk info n ++ info ++ [ count ]) ≡ t M prk info (suc n)
+unfolding t
+t-next M prk info n count is =
+    let at : count ≡ suc n = omega is in ap (λ c. M prk (t M prk info n ++ info ++ [ c ])) at

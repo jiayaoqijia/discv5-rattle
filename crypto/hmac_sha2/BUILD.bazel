@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "hmac_sha2",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//crypto/sha256",
+        "//crypto/sha512",
+    ],
+)

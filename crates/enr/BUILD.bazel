@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "enr",
+    root = "src/total.rt",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//crates/discv5_hashes",
+        "//crates/discv5_rlp",
+        "//crates/discv5_secp256k1",
+    ],
+)

@@ -1,0 +1,60 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the code keeps for a key.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.ghash.specs.Nist use V, times
+from native.List use get_elem?, get_or
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- The powers of H: `power H n` is its power n + 1.
+
+unfoldable pub power : ℕ → ℕ → ℕ
+power H zero = H
+power H (suc n) = times (power H n) H
+
+-- Byte r of the block x, from the left
+
+abbrev pub byte : ℕ → ℕ → ℕ
+byte x r = get_or (big_endian 16 x) r 0
+
+-- A block is the sum of its 32 halves of bytes, and the code looks up the product of each of them with a power of H.
+-- `half_byte s n` is the block of zeros with n as the first half of its first byte if s is 0, and as the second if s
+-- is 1.
+
+abbrev pub half_byte : (s n : ℕ) → ℕ
+half_byte s n = n * 2 ^ (124 - 4 * s)
+
+-- `rows` holds those products for the first 8 powers, for blocks 0 to 7 of a group. Each row has byte r of 2 * 16 of
+-- them: half h of it is for block 2g + h, which gets power 7 - (2g + h).
+
+pub record Holds (H : List ℕ) (rows : List (List (List ℕ))) : Type 0 where
+  pub in_block : of_big_endian H < 2 ^ 128
+  pub each : (g s r h n : ℕ) → g < 4 → s < 2 → r < 16 → h < 2 → n < 16 →
+      get_or (get_or (get_or rows (2 * g + s) []) r []) (16 * h + n) 0
+        ≡ byte (times (half_byte s n) (power (of_big_endian H) (7 - (2 * g + h)))) r
+
+-- ---- What only contracts inside this crate need
+
+-- H times x^0 to x^127
+
+pub record Steps (H : ℕ) (steps : List ℕ) : Type 0 where
+  pub each : (i : ℕ) → i < 128 → get_elem? steps i ≡ some (V H i)
+
+-- The code turns the bytes of a block around in its half of a vector. This is the lane of byte q of block h.
+
+abbrev pub lane : (h q : ℕ) → ℕ
+lane h q = 16 * h + (15 - q)
+
+abbrev pub sixteen : (ℕ → ℕ) → List ℕ
+sixteen f =
+    [ f 0, f 1, f 2, f 3, f 4, f 5, f 6, f 7, f 8, f 9, f 10, f 11, f 12, f 13, f 14, f 15 ]
+
+-- Block h of a vector as a number
+
+abbrev pub number : List ℕ → ℕ → ℕ
+number v h = of_big_endian (sixteen (λ q. get_or v (lane h q) 0))

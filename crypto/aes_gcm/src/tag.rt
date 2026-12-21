@@ -1,0 +1,69 @@
+// Copyright 2026 The openssl-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The pre-counter block and the tag, which GHASH makes.
+
+ghost { from Prim.Native.Nat use ◌^◌, ◌<◌ };
+ghost { from Rattle.aes_core.specs use encrypt };
+ghost { from Rattle.core.specs.Numbers.Bits use big_endian };
+ghost { from Rattle.ghash.specs.Nist use ghash, pad };
+ghost { from std.List use ◌++◌ };
+
+use crate::AES_GCM_KEY;
+use aes_ctr::add;
+use ghash::GHASH_update;
+
+/// Two numbers of 64 bits in a block.
+fn lengths(a: u64, b: u64) -> [u8; 16]
+    ensures { result ≡ big_endian 8 a ++ big_endian 8 b }
+{
+    let mut out = [0; 16];
+    let (first, second) = out.split_at_mut(8);
+    first.copy_from_slice(&a.to_be_bytes());
+    second.copy_from_slice(&b.to_be_bytes());
+    out
+}
+
+/// The standard's J_0.
+pub(crate) fn pre_counter(key: &AES_GCM_KEY, iv: &[u8]) -> [u8; 16]
+    requires { specs.len iv.now < 2 ^ 64 }
+    ensures { (k : List ℕ) → specs.Holds k key.now → result ≡ specs.pre_counter (encrypt k) iv.now }
+{
+    if iv.len() == 12 {
+        let mut out = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        out.split_at_mut(12).0.copy_from_slice(iv);
+        return out;
+    }
+    let y = GHASH_update(&key.ghash, 0, iv);
+    GHASH_update(&key.ghash, y, &lengths(0, 8 * iv.len() as u64)).to_be_bytes()
+}
+
+/// The tag for the ciphertext `text`. `first` comes from `stream`, for the pre-counter block.
+pub(crate) fn tag(key: &AES_GCM_KEY, aad: &[u8], text: &[u8], first: &[u8; 256]) -> [u8; 16]
+    requires { (specs.len aad.now < 2 ^ 64) × (specs.len text.now < 2 ^ 64) }
+    ensures {
+        (k IV : List ℕ) → specs.Holds k key.now →
+          specs.Stream (encrypt k) (specs.pre_counter (encrypt k) IV) first.now →
+          result ≡ specs.tag (encrypt k) IV aad.now text.now
+    }
+{
+    let a = GHASH_update(&key.ghash, 0, aad);
+    let c = GHASH_update(&key.ghash, a, text);
+    let s = GHASH_update(&key.ghash, c, &lengths(8 * aad.len() as u64, 8 * text.len() as u64));
+    let mut out = s.to_be_bytes();
+    add(&mut out, first);
+    out
+}
+
+/// Whether two tags are the same. This reads all of both, wherever they differ.
+pub(crate) fn same(a: &[u8; 16], b: &[u8; 16]) -> bool
+    ensures { result ≡ specs.same a.now b.now }
+{
+    let mut differ: u8 = 0;
+    let mut i: usize = 0;
+    while i < 16 {
+        differ |= a[i] ^ b[i];
+        i += 1;
+    }
+    differ == 0
+}

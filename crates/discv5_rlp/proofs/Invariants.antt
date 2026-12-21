@@ -1,0 +1,18 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.discv5_rlp.crate.given use
+    read-impl-Reader-a-u64-given, read-long_length-given, write-put_digits-given, write-put_header-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌-◌, ◌≡◌, ◌≤◌, ◌<◌
+
+abbrev pub write-put_header {𝓁} : write-put_header-given {𝓁, _}
+write-put_header = record { loop-rest = λ now. ⊤; loop-rest-measure = λ now. now.rest; }
+
+abbrev pub write-put_digits {𝓁} : write-put_digits-given {𝓁, _}
+write-put_digits = record { loop-byte = λ now. ⊤; }
+
+abbrev pub read-long_length {𝓁} : read-long_length-given {𝓁, _}
+read-long_length = record { loop-digit = λ now. ⊤; }
+
+abbrev pub read-impl-Reader-a-u64 {𝓁} : read-impl-Reader-a-u64-given {𝓁, _}
+read-impl-Reader-a-u64 = record { loop-byte = λ now. ⊤; }

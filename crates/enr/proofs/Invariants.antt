@@ -1,0 +1,29 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.enr.crate.given use
+    address-array16-given, record-array33-given, record-array64-given, record-is_before-given, text-from_base64-given,
+    text-to_base64-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌-◌, ◌≡◌, ◌≤◌, ◌<◌
+
+abbrev pub address-array16 {𝓁} : address-array16-given {𝓁, _}
+address-array16 = record { loop-i = λ now. length now.bytes.now ≡ 16; loop-i-measure = λ now. 16 - now.i; }
+
+abbrev pub record-array33 {𝓁} : record-array33-given {𝓁, _}
+record-array33 = record { loop-i = λ now. length now.bytes.now ≡ 33; loop-i-measure = λ now. 33 - now.i; }
+
+abbrev pub record-array64 {𝓁} : record-array64-given {𝓁, _}
+record-array64 = record { loop-i = λ now. length now.bytes.now ≡ 64; loop-i-measure = λ now. 64 - now.i; }
+
+abbrev pub record-is_before {𝓁} : record-is_before-given {𝓁, _}
+record-is_before = record { loop-i = λ now. ⊤; loop-i-measure = λ now. length now.a - now.i; }
+
+abbrev pub text-to_base64 {𝓁} : text-to_base64-given {𝓁, _}
+text-to_base64 = record {
+  loop-byte = λ now. now.count < 6;
+  loop-count = λ now. now.count < 14;
+  loop-count-measure = λ now. now.count;
+}
+
+abbrev pub text-from_base64 {𝓁} : text-from_base64-given {𝓁, _}
+text-from_base64 = record { loop-letter = λ now. now.count < 8; }

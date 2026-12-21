@@ -1,0 +1,65 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- GHASH, as NIST SP 800-38D defines it. The section numbers are that document's.
+--
+-- A block is 128 bits, which are 16 bytes. Where the standard works on the bits of a block, this file takes the number
+-- that they write, whose highest bit is the leftmost one. `of_big_endian` gives that number for a list of bytes, and
+-- `big_endian 16` gives the bytes back.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from native.Bool use eqb
+from native.List use drop, length, replicate, take
+from std.Bool use cond
+from std.List use List, ◌++◌
+
+-- Section 6.3: the product X • Y of two blocks. R is the block 11100001 ‖ 0^120.
+
+abbrev pub R : ℕ
+R = 0xe1 * 2 ^ 120
+
+-- Step 1 of Algorithm 1: x_0 x_1 ... x_127 are the bits of X, from the left.
+
+abbrev pub bit : ℕ → ℕ → ℕ
+bit X i = X / 2 ^ (127 - i) % 2
+
+-- Step 3 makes V_(i+1) from V_i: a shift to the right by one bit, and then the sum with R if the bit that fell out
+-- was 1. Step 2 starts with V_0 = Y.
+
+unfoldable pub next : ℕ → ℕ
+next v = cond (eqb (v % 2) 0) (v / 2) (bit_xor (v / 2) R)
+
+unfoldable pub V : ℕ → ℕ → ℕ
+V Y zero = Y
+V Y (suc i) = next (V Y i)
+
+-- Step 3 also makes Z_(i+1): it is Z_i if x_i = 0, and otherwise the sum of Z_i and V_i. Step 2 starts with Z_0 = 0.
+
+unfoldable pub Z : ℕ → ℕ → ℕ → ℕ
+Z X Y zero = 0
+Z X Y (suc i) = cond (eqb (bit X i) 0) (Z X Y i) (bit_xor (Z X Y i) (V Y i))
+
+-- Step 4 returns Z_128.
+
+abbrev pub times : ℕ → ℕ → ℕ
+times X Y = Z X Y 128
+
+-- Section 6.4, step 3: Y_i = (Y_(i-1) ⊕ X_i) • H, for the next m blocks X_i of X.
+
+unfoldable pub chain : (H Y m : ℕ) → List ℕ → ℕ
+chain H Y zero X = Y
+chain H Y (suc m) X = chain H (times (bit_xor Y (of_big_endian (take 16 X))) H) m (drop 16 X)
+
+-- Algorithm 2, for an X of m whole blocks: Y_0 is 0, and the result is Y_m.
+
+abbrev pub ghash : List ℕ → List ℕ → List ℕ
+ghash H X = big_endian 16 (chain (of_big_endian H) 0 (length X / 16) X)
+
+-- Sections 7.1 and 7.2, step 4 and step 5: X with the fewest zeros that make whole blocks of it.
+
+abbrev pub blocks : List ℕ → ℕ
+blocks X = (length X + 15) / 16
+
+abbrev pub pad : List ℕ → List ℕ
+pad X = X ++ replicate (16 * blocks X - length X) 0

@@ -1,0 +1,305 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves. The other files have the lemmas that they cite.
+
+from Rattle.aes_sixteen.specs.Layout use block_of
+from Rattle.aes_sixteen.specs.Lemmas.Chunks use written
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Counters
+pub mod Hash
+pub mod Law
+pub mod Numbers
+pub mod Tags
+pub mod Vectors
+
+from Prim.Native.Nat use suc, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌, ℕ
+from Rattle.aes_core.specs.Fips use encrypt, sum
+from Rattle.aes_gcm.crate.needs use
+    AES_GCM_open-returns-clause-undoes-goal, AES_GCM_open-returns-then-not-same-clause-undoes-goal,
+    AES_GCM_open-returns-then-not-supported-clause-undoes-goal, blocks-counter-returns-goal,
+    blocks-counters-loop-j-preserved-goal, blocks-crypt-returns-goal, blocks-gctr-returns-goal,
+    blocks-stream-returns-goal, impl-AES_GCM_KEY-new-returns-goal, tag-pre_counter-returns-goal,
+    tag-pre_counter-returns-then-len-eq12-goal, tag-same-loop-i-init-goal, tag-same-loop-i-preserved-goal,
+    tag-tag-returns-goal
+from Rattle.aes_gcm.crate.proofs.Counters use itself, mask-is, text-is, wrapped
+from Rattle.aes_gcm.crate.proofs.Hash use three-parts, two-parts
+from Rattle.aes_gcm.crate.proofs.Law use encrypt-size, gctr-undoes
+from Rattle.aes_gcm.crate.proofs.Tags use one-more, same-self, still-zero
+from Rattle.aes_gcm.specs.Internal use Holds, KeySize, Stream, after
+from Rattle.aes_gcm.specs.Nist use
+    Supported, crypt, gctr, in_64, inc32, len, pre_counter, same, subkey, tag, zeros
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.aes_gcm.types use AES_GCM_KEY
+from Rattle.ghash.specs.Nist use blocks, chain, ghash, pad
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use drop, length, replicate, take
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.List use List, append_assoc, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+use Rattle.aes_ctr.specs.Nist as ctr
+use Rattle.ghash.specs.Internal as ghash
+
+pub ruleset default_tactic = (auto)
+
+-- ---- Two tags
+
+pub tag-same-loop-i-init {𝓁} : tag-same-loop-i-init-goal {𝓁}
+unfolding same
+tag-same-loop-i-init known = (omega, refl)
+
+pub tag-same-loop-i-preserved {𝓁} : tag-same-loop-i-preserved-goal {𝓁}
+tag-same-loop-i-preserved known =
+    let a : List ℕ = known.args.a.now in
+    let b : List ℕ = known.args.b.now in
+    let i : ℕ = known.loop-i.i in
+    let up : suc i ≡ known.i.result = omega known.i.is in
+      (omega (known.i.is, known.loop-i-test.is),
+        ap (λ d. eqb d 0) known.differ.is
+        ∙ still-zero known.loop-i.differ known.element-a.value known.element-b.value
+        ∙ ap (λ s. s && eqb known.element-a.value known.element-b.value) known.loop-i.invariant.1
+        ∙ one-more a b i known.element-a.value known.element-b.value known.element-a.is known.element-b.is
+        ∙ ap (λ n. same (take n a) (take n b)) up)
+
+-- ---- The key
+
+pub impl-AES_GCM_KEY-new-returns {𝓁} : impl-AES_GCM_KEY-new-returns-goal {𝓁}
+unfolding replicate
+impl-AES_GCM_KEY-new-returns known =
+    let k : List ℕ = known.args.key.now in
+    let size : KeySize k = elim known.not-then-len-ne16.branch [
+        | inl way ↦ inl (omega (way.if-len-ne16.is, known.len.ensures.value))
+        | inr (inl way) ↦ inr (inl (omega (way.if-len-ne24.is, way.len-then-len-ne16.ensures.value)))
+        | inr (inr way) ↦ inr (inr (omega (way.if-len-ne32.is, way.len-then-len-ne24.ensures.value)))
+      ] in
+    let whole : 8 * known.len-2.result ≡ len k = omega known.len-2.ensures.value in
+    let bits : (8 * known.len-2.result ≡ 128) ⊎ (8 * known.len-2.result ≡ 192) ⊎ (8 * known.len-2.result ≡ 256) =
+      elim size [
+        | inl is ↦ inl (whole ∙ is)
+        | inr (inl is) ↦ inr (inl (whole ∙ is))
+        | inr (inr is) ↦ inr (inr (whole ∙ is))
+      ] in
+    let expanded : _ × _ = known.AES_set_encrypt_key.ensures.good bits whole in
+      (size, record {
+        cipher = known.new.ensures.value k expanded.1;
+        hash =
+          subst (λ h. ghash.Holds h known.GHASH_init.result.rows)
+            (known.AES_encrypt-subkey.ensures.value k expanded.1) known.GHASH_init.ensures.value;
+      })
+
+-- ---- The first 16 blocks
+
+pub blocks-counter-returns {𝓁} : blocks-counter-returns-goal {𝓁}
+blocks-counter-returns known =
+    known.with_last_word.ensures.value
+    ∙ ap (λ w. take 12 known.args.block.now ++ big_endian 4 w)
+        (known.wrapping_add.ensures.value
+        ∙ ap (λ w. (w + known.args.j) % 2 ^ 32) known.last_word.ensures.value.0)
+
+pub blocks-counters-loop-j-preserved {𝓁} : blocks-counters-loop-j-preserved-goal {𝓁}
+blocks-counters-loop-j-preserved known =
+    let out : List ℕ = known.loop-j.out in
+    let j : ℕ = known.loop-j.j in
+    let old : _ × _ × _ = known.loop-j.invariant in
+      (omega (known.j.is, known.loop-j-test.is), known.ranges-returned-out.out-length, λ q below.
+        written (after known.args.first.now) out known.counter-chunk_at_mut.result (drop (16 * j + 16) out)
+          known.borrow-as_mut_slice.new 16 j
+          (known.as_mut_slice.ensures.after
+          ∙ known.end-value-2
+          ∙ known.chunk_at_mut.ensures.after (ap length known.end-value ∙ known.counter-chunk_at_mut.range-length)
+          ∙ ap₂ (λ l p. take (16 * j) l ++ p ++ drop (16 * j + 16) l) known.as_mut_slice.ensures.before known.end-value)
+          known.counter-chunk_at_mut.range-length (omega (old.1, known.loop-j-test.is)) (λ q less. omega less)
+          known.counter-chunk_at_mut.ensures.value old.2 q (omega (below, known.j.is)))
+
+pub blocks-stream-returns {𝓁} : blocks-stream-returns-goal {𝓁}
+blocks-stream-returns known k holds =
+    let CB : List ℕ = known.args.j0.now in
+    let each : (j : ℕ) → j < 16 → block_of known.AES_encrypt16.result j ≡ encrypt k (after CB j) =
+      λ j below. known.AES_encrypt16.ensures.value k holds j below
+        ∙ ap (encrypt k) (known.counters.ensures.value j below) in
+      record {
+        mask =
+          each 0 omega
+          ∙ ap (encrypt k) (itself CB known.ranges.j0-length (record { each = known.ranges.j0-items }));
+        each = each;
+      }
+
+pub blocks-crypt-returns {𝓁} : blocks-crypt-returns-goal {𝓁}
+blocks-crypt-returns known k holds stream =
+    let C : List ℕ → List ℕ = encrypt k in
+    let CB : List ℕ = known.args.j0.now in
+    let old : List ℕ = known.args.text.old in
+    let first : List ℕ = known.args.first.now in
+    let cut : ℕ = known.if-len-lt240.cut in
+    let way : ((cut ≡ length old) × (length old < 240)) ⊎ ((cut ≡ 240) × (240 ≤ length old)) =
+      elim known.if-len-lt240.branch [
+        | inl way ↦
+          inl (way.cut-is ∙ way.len-cut.ensures.value, omega (way.if-len-lt240.is, known.len.ensures.value))
+        | inr way ↦ inr (way.cut-is, omega (way.if-len-lt240.is, known.len.ensures.value))
+      ] in
+      known.end-text
+      ∙ known.split_at_mut-start.ensures.writes_back
+      ∙ ap₂ (λ a b. a ++ b)
+          (known.end-start
+          ∙ known.add.ensures.value
+          ∙ ap₂ sum known.split_at_mut-start.ensures.front
+              (known.split_at.ensures.rest ∙ ap (drop 16) known.as_slice.ensures.value))
+          (known.end-rest
+          ∙ known.gctr.ensures.value k holds
+          ∙ ap₂ (gctr C) known.counter.ensures.value known.split_at_mut-start.ensures.rest)
+      ∙ text-is old cut stream known.ranges.j0-length known.ranges.first-length way
+
+-- ---- GCTR
+
+pub blocks-gctr-returns {𝓁} : blocks-gctr-returns-goal {𝓁}
+unfolding replicate
+blocks-gctr-returns known k holds =
+    let C : List ℕ → List ℕ = encrypt k in
+    let CB : List ℕ = known.args.icb.now in
+    let old : List ℕ = known.args.text.old in
+    let cut : ℕ = known.if-len-before.cut in
+    let low : ℕ = of_big_endian (drop 12 CB) in
+    let word : known.last_word.result ≡ low = known.last_word.ensures.value.0 in
+    let way : ((cut ≡ length old) × (length old < 16 * (2 ^ 32 - low)))
+        ⊎ ((cut ≡ 16 * (2 ^ 32 - low)) × (cut ≤ length old)) =
+      elim known.if-len-before.branch [
+        | inl way ↦
+          inl (way.cut-is ∙ way.len-cut.ensures.value,
+            omega (way.if-len-before.is, known.len.ensures.value, known.before-2.is, word))
+        | inr way ↦
+          inr (omega (way.cut-is, known.before-2.is, word),
+            omega (way.cut-is, way.if-len-before.is, known.len.ensures.value))
+      ] in
+      known.end-text
+      ∙ known.split_at_mut-first.ensures.writes_back
+      ∙ ap₂ (λ a b. a ++ b)
+          (known.end-first ∙ known.AES_ctr128_encrypt_planes.ensures.value k holds
+          ∙ ap (ctr.ctr C CB) known.split_at_mut-first.ensures.front)
+          (known.end-rest ∙ known.AES_ctr128_encrypt_planes-2.ensures.value k holds
+          ∙ ap₂ (ctr.ctr C) known.with_last_word.ensures.value known.split_at_mut-first.ensures.rest)
+      ∙ wrapped C CB old cut known.ranges.icb-length (record { each = known.ranges.icb-items })
+          (ap (big_endian 4) (sym word) ∙ known.last_word.ensures.value.1) (omega (word, known.last_word.range))
+          known.requires way
+
+-- ---- The pre-counter block
+
+if-true : {A : Type 0} (b : Bool) (x y : A) → b ≡ true → cond b x y ≡ x
+if-true b x y is = ap (λ c. cond c x y) is
+
+if-false : {A : Type 0} (b : Bool) (x y : A) → b ≡ false → cond b x y ≡ y
+if-false b x y is = ap (λ c. cond c x y) is
+
+pub tag-pre_counter-returns-then-len-eq12 {𝓁} : tag-pre_counter-returns-then-len-eq12-goal {𝓁}
+unfolding pre_counter
+tag-pre_counter-returns-then-len-eq12 known k holds =
+    let IV : List ℕ = known.args.iv.now in
+    let twelve : eqb (len IV) 96 ≡ true =
+      (eqb-eq-true_iff (len IV) 96).1 (omega (known.if-len-eq12.is, known.len.ensures.value)) in
+      known.split_at_mut.ensures.writes_back
+      ∙ ap₂ (λ a b. a ++ b) (known.end-value.0 ∙ known.copy_from_slice.ensures.value)
+          (known.end-value.1.0 ∙ known.split_at_mut.ensures.rest)
+      ∙ sym (if-true (eqb (len IV) 96) (IV ++ [ 0, 0, 0, 1 ]) _ twelve)
+
+pub tag-pre_counter-returns {𝓁} : tag-pre_counter-returns-goal {𝓁}
+unfolding pre_counter replicate
+tag-pre_counter-returns known k holds =
+    let IV : List ℕ = known.args.iv.now in
+    let H : List ℕ = subkey (encrypt k) in
+    let L : List ℕ = known.lengths.result in
+    let other : eqb (len IV) 96 ≡ false =
+      (eqb-eq-false_iff (len IV) 96).1 (λ is. known.if-len-eq12.is (omega (is, known.len.ensures.value))) in
+    let parts : pad IV ++ L ≡ pad IV ++ zeros 8 ++ in_64 (len IV) =
+      ap (λ l. pad IV ++ l)
+        (known.lengths.ensures.value ∙ ap (λ n. zeros 8 ++ in_64 (8 * n)) known.len-2.ensures.value)
+      ∙ sym (append_assoc (pad IV) (zeros 8) (in_64 (len IV))) in
+      known.to_be_bytes.ensures.value
+      ∙ ap (big_endian 16)
+          (known.GHASH_update.ensures.value H holds.hash
+          ∙ ap (λ y. chain (of_big_endian H) y (blocks L) (pad L)) (known.GHASH_update-y.ensures.value H holds.hash)
+          ∙ two-parts (of_big_endian H) IV L known.lengths.range-length)
+      ∙ ap (ghash H) parts
+      ∙ sym (if-false (eqb (len IV) 96) (IV ++ [ 0, 0, 0, 1 ]) _ other)
+
+-- ---- The tag
+
+pub tag-tag-returns {𝓁} : tag-tag-returns-goal {𝓁}
+unfolding tag
+tag-tag-returns known k IV holds stream =
+    let C : List ℕ → List ℕ = encrypt k in
+    let H : List ℕ = subkey C in
+    let h : ℕ = of_big_endian H in
+    let A : List ℕ = known.args.aad.now in
+    let X : List ℕ = known.args.text.now in
+    let L : List ℕ = known.lengths.result in
+    let a : known.GHASH_update-a.result ≡ _ = known.GHASH_update-a.ensures.value H holds.hash in
+    let c : known.GHASH_update-c.result ≡ _ =
+      known.GHASH_update-c.ensures.value H holds.hash ∙ ap (λ y. chain h y (blocks X) (pad X)) a in
+    let s : known.GHASH_update-s.result ≡ _ =
+      known.GHASH_update-s.ensures.value H holds.hash ∙ ap (λ y. chain h y (blocks L) (pad L)) c
+      ∙ three-parts h A X L known.lengths.range-length in
+    let parts : pad A ++ pad X ++ L ≡ pad A ++ pad X ++ in_64 (len A) ++ in_64 (len X) =
+      ap (λ l. pad A ++ pad X ++ l)
+        (known.lengths.ensures.value
+        ∙ ap₂ (λ m n. in_64 (8 * m) ++ in_64 (8 * n)) known.len.ensures.value known.len-2.ensures.value)
+      ∙ sym (append_assoc (pad A ++ pad X) (in_64 (len A)) (in_64 (len X))) in
+      known.add.ensures.value
+      ∙ mask-is known.to_be_bytes-out.result stream known.ranges.first-length known.to_be_bytes-out.range-length
+      ∙ ap (gctr C (pre_counter C IV)) (known.to_be_bytes-out.ensures.value ∙ ap (big_endian 16) s ∙ ap (ghash H) parts)
+
+-- ---- What was sealed opens
+
+sizes : (k : List ℕ) (key : AES_GCM_KEY) → Holds k key → (x : List ℕ) → length (encrypt k x) ≡ 16
+sizes k key holds = encrypt-size k key.aes.keys key.aes.rounds holds.cipher
+
+pub AES_GCM_open-returns-then-not-supported-clause-undoes {𝓁} :
+    AES_GCM_open-returns-then-not-supported-clause-undoes-goal {𝓁}
+AES_GCM_open-returns-then-not-supported-clause-undoes known k P holds fits sealed =
+    let C : List ℕ → List ℕ = encrypt k in
+    let IV : List ℕ = known.args.iv.now in
+    let A : List ℕ = known.args.aad.now in
+    let X : List ℕ = known.args.text.old in
+    let all : _ = sizes k known.args.key.now holds in
+    let same_length : length X ≡ length P =
+      ap (λ p. length p.0) sealed ∙ (gctr-undoes C all (inc32 (pre_counter C IV)) P).0 in
+    let fits_too : Supported IV X A = record {
+        iv_least = fits.iv_least;
+        iv_most = fits.iv_most;
+        text_most = omega (fits.text_most, same_length);
+        aad_most = fits.aad_most;
+      } in
+    let refused : ¬ Supported IV X A =
+      subst (λ b. elim b [ true ↦ Supported IV X A | false ↦ ¬ Supported IV X A ]) known.if-not-supported.is
+        known.supported.ensures.value in
+      absurd (refused fits_too)
+
+pub AES_GCM_open-returns-then-not-same-clause-undoes {𝓁} :
+    AES_GCM_open-returns-then-not-same-clause-undoes-goal {𝓁}
+AES_GCM_open-returns-then-not-same-clause-undoes known k P holds fits sealed =
+    let C : List ℕ → List ℕ = encrypt k in
+    let IV : List ℕ = known.args.iv.now in
+    let A : List ℕ = known.args.aad.now in
+    let right : known.tag.result ≡ known.args.tag.now =
+      known.tag.ensures.value k IV holds
+        (subst (λ CB. Stream C CB known.stream-first.result) (known.pre_counter-j0.ensures.value k holds)
+          (known.stream-first.ensures.value k holds.cipher))
+      ∙ ap (tag C IV A) (ap (λ p. p.0) sealed)
+      ∙ sym (ap (λ p. p.1) sealed) in
+      absurd
+        (false≢true
+          (sym known.if-not-same.is ∙ known.same.ensures.value ∙ ap (same known.args.tag.now) right
+          ∙ same-self known.args.tag.now))
+
+pub AES_GCM_open-returns-clause-undoes {𝓁} : AES_GCM_open-returns-clause-undoes-goal {𝓁}
+AES_GCM_open-returns-clause-undoes known k P holds fits sealed =
+    let C : List ℕ → List ℕ = encrypt k in
+    let IV : List ℕ = known.args.iv.now in
+    let all : _ = sizes k known.args.key.now holds in
+      (refl,
+        known.end-text
+        ∙ known.crypt.ensures.value k holds.cipher (known.stream-first.ensures.value k holds.cipher)
+        ∙ ap₂ (gctr C) (ap inc32 (known.pre_counter-j0.ensures.value k holds)) (ap (λ p. p.0) sealed)
+        ∙ (gctr-undoes C all (inc32 (pre_counter C IV)) P).1)

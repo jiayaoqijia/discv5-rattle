@@ -1,0 +1,89 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- GCTR with the same counter blocks gives the text back.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.aes_core.specs.Fips use Nr, cipher, encrypt, round_key, schedule, shift_rows, sum
+from Rattle.aes_gcm.specs.Nist use gctr, gctr_blocks, inc32
+from Rattle.aes_sixteen.specs.Layout use HoldsPlanes, Planes
+from Rattle.ghash.specs.Nist use blocks
+from native.Bits use bit_xor_cancel_right
+from native.List use
+    drop, drop_left, drop_of_length-le, length, length-append, length-drop, length-take, take,
+    take-append-drop, take_left, take_of_length-le
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- A block cipher's output is as long as the block
+
+sum-size : (s k : List ℕ) → length s ≤ length k → length (sum s k) ≡ length s
+unfolding sum
+sum-size [] k fits = refl
+sum-size (x ∷ s) [] fits = absurd (omega fits)
+sum-size (x ∷ s) (y ∷ k) fits = ap suc (sum-size s k (omega fits))
+
+pub encrypt-size : (k : List ℕ) (keys : List Planes) (rounds : ℕ) → HoldsPlanes k keys rounds →
+    (x : List ℕ) → length (encrypt k x) ≡ 16
+unfolding cipher shift_rows
+encrypt-size k keys rounds holds x =
+    let key : length (round_key (schedule k) (Nr k)) ≡ 16 =
+      ap (λ r. length (round_key (schedule k) r)) (sym holds.number_of)
+      ∙ ap length (sym (holds.planes_of rounds 0 0 omega omega omega)) in
+      sum-size _ (round_key (schedule k) (Nr k)) (omega key)
+
+-- ---- Twice
+
+nothing : (l : List ℕ) → length l ≡ 0 → l ≡ []
+nothing [] none = refl
+nothing (x ∷ l) none = absurd (omega none)
+
+-- A part of a block comes back.
+part : (s k : List ℕ) → length s ≤ length k → sum (sum s k) k ≡ s
+unfolding sum
+part [] k fits = refl
+part (x ∷ s) [] fits = absurd (omega fits)
+part (x ∷ s) (y ∷ k) fits = ap₂ (λ b r. b ∷ r) (bit_xor_cancel_right x y) (part s k (omega fits))
+
+either : (m n : ℕ) → (m ≤ n) ⊎ (n < m)
+either zero n = inl omega
+either (suc m) zero = inr omega
+either (suc m) (suc n) = elim (either m n) [ | inl p ↦ inl (omega p) | inr p ↦ inr (omega p) ]
+
+twice : (C : List ℕ → List ℕ) → ((x : List ℕ) → length (C x) ≡ 16) → (n : ℕ) (CB X : List ℕ) → length X ≤ 16 * n →
+    (length (gctr_blocks C CB n X) ≡ length X) × (gctr_blocks C CB n (gctr_blocks C CB n X) ≡ X)
+unfolding gctr_blocks
+twice C size zero CB [] fits = (refl, refl)
+twice C size zero CB (x ∷ X) fits = absurd (omega fits)
+twice C size (suc n) CB X fits =
+    let first : List ℕ = take 16 X in
+    let others : List ℕ = drop 16 X in
+    let s : List ℕ = sum first (C CB) in
+    let r : List ℕ = gctr_blocks C (inc32 CB) n others in
+    let more : _ × _ = twice C size n (inc32 CB) others (omega (length-drop 16 X, fits)) in
+    let short : length first ≤ length (C CB) = omega (length-take 16 X, size CB) in
+    let long : length s ≡ length first = sum-size first (C CB) short in
+    let cut : (take 16 (s ++ r) ≡ s) × (drop 16 (s ++ r) ≡ r) =
+      elim (either 16 (length X)) [
+        | inl whole ↦
+          let full : length s ≡ 16 = omega (long, length-take 16 X, whole) in
+            (ap (λ m. take m (s ++ r)) (sym full) ∙ take_left s r,
+              ap (λ m. drop m (s ++ r)) (sym full) ∙ drop_left s r)
+        | inr end ↦
+          let none : r ≡ [] = nothing r (omega (more.0, length-drop 16 X, end)) in
+          let alone : s ++ r ≡ s = ap (λ l. s ++ l) none ∙ append-nil s in
+          let fits : length s ≤ 16 = omega (long, length-take 16 X) in
+            (ap (take 16) alone ∙ take_of_length-le s fits,
+              ap (drop 16) alone ∙ drop_of_length-le s fits ∙ sym none)
+      ] in
+      (omega (length-append s r, long, more.0, length-take 16 X, length-drop 16 X),
+        ap₂ (λ a b. sum a (C CB) ++ gctr_blocks C (inc32 CB) n b) cut.0 cut.1
+        ∙ ap₂ (λ a b. a ++ b) (part first (C CB) short) more.1
+        ∙ take-append-drop 16 X)
+
+pub gctr-undoes : (C : List ℕ → List ℕ) → ((x : List ℕ) → length (C x) ≡ 16) → (CB X : List ℕ) →
+    (length (gctr C CB X) ≡ length X) × (gctr C CB (gctr C CB X) ≡ X)
+gctr-undoes C size CB X =
+    let both : _ × _ = twice C size (blocks X) CB X omega in
+      (both.0, ap (λ n. gctr_blocks C CB ((n + 15) / 16) (gctr C CB X)) both.0 ∙ both.1)

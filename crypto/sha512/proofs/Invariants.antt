@@ -1,0 +1,50 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps, and why it ends.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌-◌, ◌≤◌
+from Rattle.sha512.crate.given use
+    bytes_of-given, compress-given, schedule-given, sha512_block_data_order-given
+use Rattle.sha512.specs.Fips as fips
+from native.List use length, take
+from std.List use [], ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub schedule {𝓁} : schedule-given {𝓁, _}
+schedule = record {
+  load = λ now.
+    (now.t ≤ 16) × (length now.w ≡ 80) × (take now.t now.w ≡ fips.schedule now.t now.block.now);
+  load-measure = λ now. 16 - now.t;
+  expand = λ now.
+    (16 ≤ now.t) × (now.t ≤ 80) × (length now.w ≡ 80)
+    × (take now.t now.w ≡ fips.schedule now.t now.block.now);
+  expand-measure = λ now. 80 - now.t;
+}
+
+abbrev pub compress {𝓁} : compress-given {𝓁, _}
+compress = record {
+  loop-t = λ now.
+    (now.t ≤ 80)
+    × ([ now.a, now.b, now.c, now.d, now.e, now.f, now.g, now.h ]
+      ≡ fips.rounds now.t now.w now.hash.old);
+  loop-t-measure = λ now. 80 - now.t;
+}
+
+abbrev pub sha512_block_data_order {𝓁} : sha512_block_data_order-given {𝓁, _}
+sha512_block_data_order = record {
+  loop-i = λ now.
+    (now.i ≤ now.count) × (now.hash.old ≡ fips.hash now.args.hash.old now.bytes.now now.i);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub bytes_of {𝓁} : bytes_of-given {𝓁, _}
+bytes_of = record {
+  loop-i = λ now.
+    (now.i ≤ 8) × (length now.md ≡ 64)
+    × (take (8 * now.i) now.md ≡ fips.bytes_of (take now.i now.hash.now));
+  loop-i-measure = λ now. 8 - now.i;
+}

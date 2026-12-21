@@ -1,0 +1,80 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The products in MixColumns and its inverse, as sums.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.aes_core.specs.Fips use mul, times, xtimes
+from Rattle.aes_core.specs.Lemmas.Tables use all_below, each_below
+from native.Bits use
+    bit_xor-div-two-pow, bit_xor-lt-two-pow, bit_xor-mod-two-pow, bit_xor-mul-two-pow, bit_xor-zero, bit_xor_assoc,
+    bit_xor_cancel_left, bit_xor_comm, bit_xor_left_comm, bit_xor_self, zero-bit_xor
+from std.Bool use true
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- XTIMES of a sum
+
+split : ℕ → ℕ
+split b = bit_xor (b * 2 ^ 1 % 2 ^ 8) (0x1b * (b / 2 ^ 7))
+
+all-split : all_below 256 split xtimes ≡ true
+unfolding all_below split xtimes
+all-split = refl
+
+split-is : (b : ℕ) → b < 256 → split b ≡ xtimes b
+split-is = each_below 256 split xtimes all-split
+
+high-bits : (x y : ℕ) → x < 2 → y < 2 → 0x1b * bit_xor x y ≡ bit_xor (0x1b * x) (0x1b * y)
+high-bits zero zero p q = refl
+high-bits zero (suc zero) p q = refl
+high-bits (suc zero) zero p q = refl
+high-bits (suc zero) (suc zero) p q = refl
+high-bits zero (suc (suc y)) p q = absurd omega
+high-bits (suc zero) (suc (suc y)) p q = absurd omega
+high-bits (suc (suc x)) y p q = absurd omega
+
+split-xor : (a b : ℕ) → a < 256 → b < 256 → split (bit_xor a b) ≡ bit_xor (split a) (split b)
+unfolding split
+split-xor a b p q =
+    ap₂ bit_xor
+      (ap (λ n. n % 2 ^ 8) (bit_xor-mul-two-pow 1 a b) ∙ bit_xor-mod-two-pow 8 (a * 2 ^ 1) (b * 2 ^ 1))
+      (ap (λ n. 0x1b * n) (bit_xor-div-two-pow 7 a b) ∙ high-bits (a / 2 ^ 7) (b / 2 ^ 7) omega omega)
+    ∙ simp (bit_xor_assoc, bit_xor_comm, bit_xor_left_comm)
+
+pub xtimes-xor : (a b : ℕ) → a < 256 → b < 256 → xtimes (bit_xor a b) ≡ bit_xor (xtimes a) (xtimes b)
+xtimes-xor a b p q =
+    sym (split-is (bit_xor a b) (bit_xor-lt-two-pow 8 a b p q))
+    ∙ split-xor a b p q
+    ∙ ap₂ bit_xor (split-is a p) (split-is b q)
+
+-- ---- The products that the two matrices need
+
+pub mul1 : (b : ℕ) → mul 1 b ≡ b
+unfolding times
+mul1 b = simp (zero-bit_xor, bit_xor-zero)
+
+pub mul2 : (b : ℕ) → mul 2 b ≡ xtimes b
+unfolding times
+mul2 b = simp (zero-bit_xor, bit_xor-zero)
+
+pub mul3 : (b : ℕ) → mul 3 b ≡ bit_xor b (xtimes b)
+unfolding times
+mul3 b = simp (zero-bit_xor, bit_xor-zero)
+
+pub mul9 : (b : ℕ) → mul 9 b ≡ bit_xor b (xtimes (xtimes (xtimes b)))
+unfolding times
+mul9 b = simp (zero-bit_xor, bit_xor-zero)
+
+pub mul11 : (b : ℕ) → mul 11 b ≡ bit_xor b (bit_xor (xtimes b) (xtimes (xtimes (xtimes b))))
+unfolding times
+mul11 b = simp (zero-bit_xor, bit_xor-zero)
+
+pub mul13 : (b : ℕ) → mul 13 b ≡ bit_xor b (bit_xor (xtimes (xtimes b)) (xtimes (xtimes (xtimes b))))
+unfolding times
+mul13 b = simp (zero-bit_xor, bit_xor-zero)
+
+pub mul14 : (b : ℕ) → mul 14 b ≡ bit_xor (xtimes b) (bit_xor (xtimes (xtimes b)) (xtimes (xtimes (xtimes b))))
+unfolding times
+mul14 b = simp (zero-bit_xor, bit_xor-zero)
+
+pub ruleset sorted = (bit_xor_assoc, bit_xor_comm, bit_xor_left_comm, bit_xor_cancel_left, bit_xor_self, bit_xor-zero)

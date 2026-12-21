@@ -1,0 +1,90 @@
+// Copyright The OpenSSL Project Authors. All Rights Reserved.
+// Licensed under the Apache License 2.0 (the "License").
+// Modified for Rattle in 2026. The changes are under GPL-3.0-only.
+
+//! GHASH, proved to compute what NIST SP 800-38D defines.
+//!
+//! This does the work of crypto/modes/gcm128.c on the hash, but in another way. The standard multiplies by a key H with
+//! 128 values that depend on H alone. This code multiplies 8 blocks at a time by powers of H. It keeps the products of
+//! those powers with each half of a byte, and looks them up inside of vector registers. Which products it reads from
+//! memory, and in which order, depends only on the length. `specs/Nist.antt` is the standard, in AnTT. Nothing here
+//! panics, and everything ends.
+//!
+//! No place in memory and no branch in this source depends on a key or on data, only on lengths. Nothing is proved or
+//! measured about timing, and a compiler may add such branches.
+//!
+//! GHASH is not a hash function to use by itself. It is a part of GCM.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Prim.Native.Nat use ◌%◌, ◌*◌, ◌-◌, ◌/◌, ◌≤◌ };
+ghost { from Rattle.core.specs.Numbers.Bits use of_big_endian };
+ghost { from native.List use length };
+
+mod group;
+mod key;
+
+use group::{eight, two};
+use key::tables;
+use core::slice::{chunk_at_mut, copy_chunk_at};
+use std::simd::u8x32;
+
+/// A key H, ready for use: the products of its first 8 powers with each half of a byte.
+#[derive(Clone, Copy)]
+pub struct GHASH_KEY {
+    pub rows: [[u8x32; 16]; 8],
+}
+
+/// Prepares the key `h`.
+pub fn GHASH_init(h: &[u8; 16]) -> GHASH_KEY
+    ensures { specs.Holds h.now result.rows }
+{
+    GHASH_KEY { rows: tables(u128::from_be_bytes(*h)) }
+}
+
+/// Goes on from `y` with `x`, and fills up its last block with zeros. Start with 0. The result is the standard's Y_m as
+/// a number, whose most significant byte is the first one.
+pub fn GHASH_update(key: &GHASH_KEY, y: u128, x: &[u8]) -> u128
+    ensures {
+        (H : List ℕ) → specs.Holds H key.now.rows →
+          result ≡ specs.chain (of_big_endian H) y (specs.blocks x.now) (specs.pad x.now)
+    }
+{
+    let mut sum = y;
+    let mut rest = x;
+    while rest.len() != 0 {
+        let n = if rest.len() < 128 { rest.len() } else { 128 };
+        let (first, after) = rest.split_at(n);
+        sum = add_group(sum, first, &key.rows);
+        rest = after;
+    }
+    sum
+}
+
+/// GHASH of `x`. The standard defines it for whole blocks only. Otherwise this fills up the last one with zeros.
+pub fn GHASH(h: &[u8; 16], x: &[u8]) -> [u8; 16]
+    ensures whole { length x.now % 16 ≡ 0 → result ≡ specs.ghash h.now x.now }
+    ensures padded { result ≡ specs.ghash h.now (specs.pad x.now) }
+{
+    let key = GHASH_init(h);
+    GHASH_update(&key, 0, x).to_be_bytes()
+}
+
+/// Goes on from `sum` with up to 8 blocks. Blocks of zeros come before them, so that the last one is always the same
+/// block of the group.
+#[inline(always)]
+fn add_group(sum: u128, x: &[u8], rows: &[[u8x32; 16]; 8]) -> u128
+    requires { (1 ≤ length x.now) × (length x.now ≤ 128) }
+    ensures {
+        (H : List ℕ) → specs.Holds H rows.now →
+          result ≡ specs.chain (of_big_endian H) sum (specs.blocks x.now) (specs.pad x.now)
+    }
+{
+    let from = 16 * (8 - (x.len() + 15) / 16);
+    let mut group = [0u8; 128];
+    group.split_at_mut(from).1.split_at_mut(x.len()).0.copy_from_slice(x);
+    let first = u128::from_be_bytes(copy_chunk_at::<u8, 16>(&group, from)) ^ sum;
+    *chunk_at_mut::<u8, 16>(&mut group, from) = first.to_be_bytes();
+    if from < 96 { eight(&group, rows) } else { two(&group, rows) }
+}

@@ -1,0 +1,162 @@
+// Copyright 2026 The openssl-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The products that are kept for a key.
+
+ghost { from Prim.Native.Nat use ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌ };
+ghost { from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian };
+ghost { from native.Bool use eqb };
+ghost { from native.List use get_or };
+ghost { from std.Bool use cond };
+ghost { from std.List use ◌++◌ };
+
+use std::simd::u8x32;
+
+/// 128 ones if the lowest bit of `w` is 1, and otherwise 0.
+#[inline(always)]
+fn mask(w: u64) -> u128
+    ensures { result ≡ cond (eqb (w % 2) 0) 0 (2 ^ 128 - 1) }
+{
+    let half = 0u64.wrapping_sub(w & 1);
+    ((half as u128) << 64) | (half as u128)
+}
+
+/// Step 3 of the standard's product.
+#[inline(always)]
+fn next(v: u128) -> u128
+    ensures { result ≡ specs.next v }
+{
+    (v >> 1) ^ (0xe1000000000000000000000000000000 & mask((v % 2) as u64))
+}
+
+/// H times x^0 to x^127.
+fn steps(h: u128) -> [u128; 128]
+    ensures { specs.Steps h result }
+{
+    let mut steps = [0u128; 128];
+    let mut v = h;
+    let mut i: usize = 0;
+    while i < 128 {
+        steps[i] = v;
+        v = next(v);
+        i += 1;
+    }
+    steps
+}
+
+/// The product of the block `x` and the key.
+fn multiply(x: u128, steps: &[u128; 128]) -> u128
+    ensures { (H : ℕ) → specs.Steps H steps.now → result ≡ specs.times x H }
+{
+    let left = (x >> 64) as u64;
+    let right = (x % 0x10000000000000000) as u64;
+    let mut z: u128 = 0;
+    let mut i: usize = 0;
+    while i < 64 {
+        z ^= (steps[i] & mask(left >> (63 - i))) ^ (steps[i + 64] & mask(right >> (63 - i)));
+        i += 1;
+    }
+    z
+}
+
+/// The first 8 powers of H.
+fn powers(h: u128) -> [u128; 8]
+    ensures { (i : ℕ) → i < 8 → get_or result i 0 ≡ specs.power h i }
+{
+    let steps = steps(h);
+    let mut powers = [h; 8];
+    let mut i: usize = 1;
+    while i < 8 {
+        powers[i] = multiply(powers[i - 1], &steps);
+        i += 1;
+    }
+    powers
+}
+
+/// Two blocks in a vector.
+#[inline(always)]
+fn both(a: u128, b: u128) -> u8x32
+    ensures { result ≡ big_endian 16 a ++ big_endian 16 b }
+{
+    let mut bytes = [0u8; 32];
+    let (first, second) = bytes.split_at_mut(16);
+    first.copy_from_slice(&a.to_be_bytes());
+    second.copy_from_slice(&b.to_be_bytes());
+    u8x32::from_array(bytes)
+}
+
+/// The lanes of `x` whose number n has the bit that `lanes` stands for, and 0 in the others. Each half of `x` has its
+/// byte `r` in all lanes first.
+#[inline(always)]
+fn chosen(lanes: [u8; 32], x: u8x32, r: usize) -> u8x32
+    requires { r < 16 }
+    ensures {
+        (h n : ℕ) → h < 2 → n < 16 →
+          get_or result (16 * h + n) 0 ≡ bit_and (get_or lanes (16 * h + n) 0) (get_or x (16 * h + r) 0)
+    }
+{
+    u8x32::from_array(lanes) & x.swizzle_dyn_within::<16>(u8x32::splat(r as u8))
+}
+
+const HAS_8: [u8; 32] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255,
+    0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255,
+];
+const HAS_4: [u8; 32] = [
+    0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255,
+    0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255,
+];
+const HAS_2: [u8; 32] = [
+    0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255,
+    0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255,
+];
+const HAS_1: [u8; 32] = [
+    0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255,
+    0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255,
+];
+
+/// The products of `a` and of `b` with the first half of a byte, for all its 16 values.
+#[inline(always)]
+fn products(a: u128, b: u128) -> [u8x32; 16]
+    ensures {
+        (r h n : ℕ) → r < 16 → h < 2 → n < 16 →
+          get_or (get_or result r []) (16 * h + n) 0
+            ≡ specs.byte (specs.times (specs.half_byte 0 n) (cond (eqb h 0) a b)) r
+    }
+{
+    let (a1, b1) = (next(a), next(b));
+    let (a2, b2) = (next(a1), next(b1));
+    let (a3, b3) = (next(a2), next(b2));
+    let (v0, v1, v2, v3) = (both(a, b), both(a1, b1), both(a2, b2), both(a3, b3));
+    let mut rows = [u8x32::splat(0); 16];
+    let mut r: usize = 0;
+    while r < 16 {
+        rows[r] = chosen(HAS_8, v0, r) ^ chosen(HAS_4, v1, r) ^ chosen(HAS_2, v2, r) ^ chosen(HAS_1, v3, r);
+        r += 1;
+    }
+    rows
+}
+
+/// `v` times x^4.
+#[inline(always)]
+fn four_steps(v: u128) -> u128
+    ensures { result ≡ specs.V v 4 }
+{
+    next(next(next(next(v))))
+}
+
+/// What a `GHASH_KEY` has.
+pub(crate) fn tables(h: u128) -> [[u8x32; 16]; 8]
+    ensures { (H : List ℕ) → of_big_endian H ≡ h → specs.Holds H result }
+{
+    let powers = powers(h);
+    let mut rows = [[u8x32::splat(0); 16]; 8];
+    let mut g: usize = 0;
+    while g < 4 {
+        let (a, b) = (powers[7 - 2 * g], powers[6 - 2 * g]);
+        rows[2 * g] = products(a, b);
+        rows[2 * g + 1] = products(four_steps(a), four_steps(b));
+        g += 1;
+    }
+    rows
+}

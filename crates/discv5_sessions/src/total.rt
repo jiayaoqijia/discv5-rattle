@@ -1,0 +1,14 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod calls;
+mod random;
+mod sessions;
+
+pub use calls::{MOST_CALLS_PER_PEER, TIMEOUT};
+pub use random::Random;
+pub use sessions::{Ask, Event, MOST_CHALLENGES, MOST_SESSIONS, Peer, Sessions};

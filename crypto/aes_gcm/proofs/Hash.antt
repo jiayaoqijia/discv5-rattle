@@ -1,0 +1,36 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- GHASH of several parts, one after another.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌
+from Rattle.ghash.specs.Lemmas.Chain use chain-append, pad-length, pad-whole
+from Rattle.ghash.specs.Nist use blocks, chain, pad
+from native.List use length, length-append
+from std.List use List, append_assoc, ◌++◌
+from std.Path use ap, ap₂, sym, ◌∙◌, ◌≡◌
+
+-- L is a block, with the lengths.
+
+last : (H Y : ℕ) (L : List ℕ) → length L ≡ 16 → chain H Y (blocks L) (pad L) ≡ chain H Y 1 L
+last H Y L one = ap₂ (chain H Y) (omega one) (pad-whole L (omega one))
+
+pub two-parts : (H : ℕ) (A L : List ℕ) → length L ≡ 16 →
+    chain H (chain H 0 (blocks A) (pad A)) (blocks L) (pad L) ≡ chain H 0 (length (pad A ++ L) / 16) (pad A ++ L)
+two-parts H A L one =
+    last H _ L one
+    ∙ sym (chain-append H 0 (blocks A) 1 (pad A) L (pad-length A))
+    ∙ ap (λ m. chain H 0 m (pad A ++ L)) {y = length (pad A ++ L) / 16}
+        (omega (length-append (pad A) L, pad-length A, one))
+
+pub three-parts : (H : ℕ) (A C L : List ℕ) → length L ≡ 16 →
+    chain H (chain H (chain H 0 (blocks A) (pad A)) (blocks C) (pad C)) (blocks L) (pad L)
+      ≡ chain H 0 (length (pad A ++ pad C ++ L) / 16) (pad A ++ pad C ++ L)
+three-parts H A C L one =
+    let a : ℕ = chain H 0 (blocks A) (pad A) in
+      last H _ L one
+      ∙ sym (chain-append H a (blocks C) 1 (pad C) L (pad-length C))
+      ∙ sym (chain-append H 0 (blocks A) (blocks C + 1) (pad A) (pad C ++ L) (pad-length A))
+      ∙ ap₂ (chain H 0)
+          (omega (length-append (pad A ++ pad C) L, length-append (pad A) (pad C), pad-length A, pad-length C, one))
+          (sym (append_assoc (pad A) (pad C) L))

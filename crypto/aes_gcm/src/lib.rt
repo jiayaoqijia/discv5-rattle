@@ -1,0 +1,131 @@
+// Copyright The OpenSSL Project Authors. All Rights Reserved.
+// Licensed under the Apache License 2.0 (the "License").
+// Modified for Rattle in 2026. The changes are under GPL-3.0-only.
+
+//! AES-GCM, proved to compute what NIST SP 800-38D defines.
+//!
+//! This does the work of crypto/modes/gcm128.c, for a whole message in place and with tags of 16 bytes.
+//! `specs/Nist.antt` is the standard, in AnTT. Nothing here panics, and everything ends.
+//!
+//! **Never use an IV twice with the same key.** Whoever sees two such messages learns the XOR of their texts, and can
+//! work out how to forge tags for that key. Nothing here checks that. An IV of 12 bytes that counts the messages of a
+//! key is safe. IVs that are drawn at random can repeat, so the standard allows at most 2^32 messages per key with
+//! them.
+//!
+//! No place in memory and no branch in this source depends on a key or on a text, except on whether the tag is right.
+//! Nothing is proved or measured about timing, and a compiler may add such branches.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod blocks;
+mod tag;
+
+ghost { from Rattle.aes_core.specs use encrypt };
+ghost { from std.Option use none, some };
+
+use aes_core::AES_KEY;
+use aes_core::AES_encrypt;
+use aes_core::AES_set_encrypt_key;
+use aes_sixteen::AES_PLANES;
+use ghash::GHASH_KEY;
+use ghash::GHASH_init;
+
+/// An AES key, ready for use.
+#[derive(Clone, Copy)]
+pub struct AES_GCM_KEY {
+    pub aes: AES_PLANES,
+    pub ghash: GHASH_KEY,
+}
+
+/// Why a message was refused.
+#[derive(Clone, Copy)]
+pub enum AES_GCM_ERROR {
+    /// The standard doesn't support such a length: the IV is empty or has 2^61 bytes or more, the additional data has
+    /// 2^61 bytes or more, or the text has more than 2^36 - 32 bytes.
+    Length,
+    /// The tag is not the one of this message.
+    Tag,
+}
+
+impl AES_GCM_KEY {
+    /// Prepares `key`, or returns `None` if it doesn't have 16, 24 or 32 bytes.
+    pub fn new(key: &[u8]) -> Option<AES_GCM_KEY>
+        ensures {
+            elim result [
+              | Some it ↦ specs.KeySize key.now × specs.Holds key.now it
+              | None ↦ ¬ specs.KeySize key.now
+            ]
+        }
+    {
+        if key.len() != 16 && key.len() != 24 && key.len() != 32 {
+            return None;
+        }
+        let mut aes = AES_KEY::new();
+        AES_set_encrypt_key(key, 8 * key.len(), &mut aes);
+        let subkey = AES_encrypt(&[0; 16], &aes);
+        Some(AES_GCM_KEY { aes: AES_PLANES::new(&aes), ghash: GHASH_init(&subkey) })
+    }
+}
+
+/// Encrypts `text` in place, and returns the tag for it and for `aad`, the additional data. On an error the text stays
+/// as it was.
+///
+/// Never use an `iv` twice with the same key.
+pub fn AES_GCM_seal(key: &AES_GCM_KEY, iv: &[u8], aad: &[u8], text: &mut [u8]) -> Result<[u8; 16], AES_GCM_ERROR>
+    ensures sealed {
+        (k : List ℕ) → specs.Holds k key.now → specs.Supported iv.now text.old aad.now →
+          let (C, T) : List ℕ × List ℕ = specs.gcm_ae (encrypt k) iv.now text.old aad.now in
+            (result ≡ Ok T) × (text.new ≡ C)
+    }
+    ensures refused {
+        ¬ specs.Supported iv.now text.old aad.now →
+          (result ≡ Err types.AES_GCM_ERROR.Length) × (text.new ≡ text.old)
+    }
+{
+    if !blocks::supported(iv, text, aad) {
+        return Err(AES_GCM_ERROR::Length);
+    }
+    let j0 = tag::pre_counter(key, iv);
+    let first = blocks::stream(&key.aes, &j0);
+    blocks::crypt(text, &key.aes, &j0, &first);
+    Ok(tag::tag(key, aad, text, &first))
+}
+
+/// Checks `tag`, and then decrypts `text` in place. On an error the text stays as it was: it is never decrypted if the
+/// tag is wrong.
+pub fn AES_GCM_open(
+    key: &AES_GCM_KEY,
+    iv: &[u8],
+    aad: &[u8],
+    text: &mut [u8],
+    tag: &[u8; 16],
+) -> Result<(), AES_GCM_ERROR>
+    ensures opened {
+        (k : List ℕ) → specs.Holds k key.now → specs.Supported iv.now text.old aad.now →
+          elim (specs.gcm_ad (encrypt k) iv.now text.old aad.now tag.now) [
+            | some P ↦ (result ≡ Ok tt) × (text.new ≡ P)
+            | none ↦ (result ≡ Err types.AES_GCM_ERROR.Tag) × (text.new ≡ text.old)
+          ]
+    }
+    ensures refused {
+        ¬ specs.Supported iv.now text.old aad.now →
+          (result ≡ Err types.AES_GCM_ERROR.Length) × (text.new ≡ text.old)
+    }
+    ensures undoes {
+        (k P : List ℕ) → specs.Holds k key.now → specs.Supported iv.now P aad.now →
+          (text.old, tag.now) ≡ specs.gcm_ae (encrypt k) iv.now P aad.now →
+          (result ≡ Ok tt) × (text.new ≡ P)
+    }
+{
+    if !blocks::supported(iv, text, aad) {
+        return Err(AES_GCM_ERROR::Length);
+    }
+    let j0 = tag::pre_counter(key, iv);
+    let first = blocks::stream(&key.aes, &j0);
+    if !tag::same(tag, &tag::tag(key, aad, text, &first)) {
+        return Err(AES_GCM_ERROR::Tag);
+    }
+    blocks::crypt(text, &key.aes, &j0, &first);
+    Ok(())
+}

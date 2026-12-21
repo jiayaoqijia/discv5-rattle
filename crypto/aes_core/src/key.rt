@@ -1,0 +1,73 @@
+// Copyright The OpenSSL Project Authors. All Rights Reserved.
+// Licensed under the Apache License 2.0 (the "License").
+// Modified for Rattle in 2026. The changes are under GPL-3.0-only.
+
+//! The key schedule.
+
+ghost { from Rattle.aes_core.specs use byte, bytes4 };
+
+use crate::bytes::SubLong;
+use crate::rounds::{XtimeLong, load64};
+
+/// The first of the two words of the schedule that `x` holds.
+#[inline(always)]
+fn low(x: u64) -> u32
+    ensures { bytes4 result ≡ bytes4 x }
+{
+    (x % 0x100000000) as u32
+}
+
+/// The second one.
+#[inline(always)]
+fn high(x: u64) -> u32
+    ensures { bytes4 result ≡ [ byte 4 x, byte 5 x, byte 6 x, byte 7 x ] }
+{
+    (x >> 32) as u32
+}
+
+/// The S-box on each byte of a word of the schedule.
+#[inline(always)]
+fn SubWord(w: u32) -> u32
+    ensures { bytes4 result ≡ specs.sub_bytes (bytes4 w) }
+{
+    low(SubLong(w as u64))
+}
+
+/// The low byte is the first one, so this is a rotation to the right.
+#[inline(always)]
+fn RotWord(w: u32) -> u32
+    ensures { bytes4 result ≡ specs.rot_word (bytes4 w) }
+{
+    (w >> 8) | (w << 24)
+}
+
+/// Fills in the first 2 * (nr + 1) words of `w`. `nk` is the length of the key in words of 4 bytes.
+pub fn KeyExpansion(key: &[u8], w: &mut [u64; 30], nr: usize, nk: usize)
+    requires { ((nk ≡ 4) ⊎ (nk ≡ 6) ⊎ (nk ≡ 8)) × (nr ≡ nk + 6) × (length key.now ≡ 4 * nk) }
+    ensures { specs.words (take (2 * (nr + 1)) w.new) ≡ specs.key_expansion nk key.now (4 * (nr + 1)) }
+{
+    let n = nk / 2;
+    let mut i: usize = 0;
+    'load: while i < n {
+        w[i] = load64(key, 8 * i);
+        i += 1;
+    }
+
+    let mut rcon: u64 = 1;
+    let mut prev = w[n - 1];
+    'expand: while i < (nr + 1) * 2 {
+        let mut temp = high(prev);
+        if i % n == 0 {
+            temp = SubWord(RotWord(temp)) ^ (rcon as u32);
+            rcon = XtimeLong(rcon);
+        } else if nk > 6 && i % n == 2 {
+            temp = SubWord(temp);
+        }
+        let old = w[i - n];
+        let lo = low(old) ^ temp;
+        let hi = high(old) ^ lo;
+        prev = (lo as u64) | ((hi as u64) << 32);
+        w[i] = prev;
+        i += 1;
+    }
+}

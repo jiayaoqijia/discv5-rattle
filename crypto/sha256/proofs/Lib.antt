@@ -1,0 +1,289 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves. The lemmas that they cite are beside this
+-- file, and `Constants` checks the spec itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Chain
+pub mod Constants
+pub mod Final
+pub mod Steps
+pub mod Update
+pub mod Words
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.sha256.crate.needs use
+    SHA224_Init-returns-goal, SHA256_Final-returns-goal, SHA256_Init-returns-goal,
+    SHA256_Update-returns-goal, SHA256_Update-returns-then-len-num-goal, big_sigma0-returns-goal,
+    big_sigma1-returns-goal, bytes_of-loop-i-init-goal, bytes_of-loop-i-preserved-goal,
+    ch-returns-goal, compress-loop-t-init-goal, compress-loop-t-preserved-goal,
+    compress-returns-goal, expand-returns-goal, maj-returns-goal, put-returns-goal,
+    schedule-expand-preserved-goal, schedule-load-init-goal, schedule-load-preserved-goal,
+    sha256_block_data_order-loop-i-init-goal, sha256_block_data_order-loop-i-preserved-goal,
+    small_sigma0-returns-goal, small_sigma1-returns-goal, word_at-returns-goal
+from Rattle.sha256.crate.proofs.Chain use
+    holds-kept, holds-nothing, next-block, next-expanded, next-loaded
+from Rattle.sha256.crate.proofs.Steps use
+    bytes-next, eight, expanded, round-done, sums-is, word_at-is
+from Rattle.sha256.crate.proofs.Update use final-is, fills, put-is, update-empty, update-filled
+from Rattle.sha256.crate.proofs.Words use
+    big_sigma0-is, big_sigma1-is, small_sigma0-is, small_sigma1-is
+use Rattle.sha256.specs.Fips as fips
+from Rattle.sha256.specs.Fips use ch, hash, iv224, iv256, k256, maj, rounds
+from Rattle.sha256.specs.Internal use paste
+from native.List use drop, length, length-replicate, length-set, replicate, take
+from std.List use [], append-nil, append_assoc, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- The functions of section 4.1.2
+
+pub ch-returns {𝓁} : ch-returns-goal {𝓁}
+unfolding ch
+ch-returns known = refl
+
+pub maj-returns {𝓁} : maj-returns-goal {𝓁}
+unfolding maj
+maj-returns known = refl
+
+pub big_sigma0-returns {𝓁} : big_sigma0-returns-goal {𝓁}
+big_sigma0-returns known =
+    rw (known.rotate_right.ensures.value, known.rotate_right-2.ensures.value,
+      known.rotate_right-3.ensures.value) (big_sigma0-is known.args.x known.ranges.x)
+
+pub big_sigma1-returns {𝓁} : big_sigma1-returns-goal {𝓁}
+big_sigma1-returns known =
+    rw (known.rotate_right.ensures.value, known.rotate_right-2.ensures.value,
+      known.rotate_right-3.ensures.value) (big_sigma1-is known.args.x known.ranges.x)
+
+pub small_sigma0-returns {𝓁} : small_sigma0-returns-goal {𝓁}
+small_sigma0-returns known =
+    rw (known.rotate_right.ensures.value, known.rotate_right-2.ensures.value)
+      (small_sigma0-is known.args.x known.ranges.x)
+
+pub small_sigma1-returns {𝓁} : small_sigma1-returns-goal {𝓁}
+small_sigma1-returns known =
+    rw (known.rotate_right.ensures.value, known.rotate_right-2.ensures.value)
+      (small_sigma1-is known.args.x known.ranges.x)
+
+-- ---- One block
+
+pub word_at-returns {𝓁} : word_at-returns-goal {𝓁}
+word_at-returns known =
+    known.from_be_bytes.ensures.value.0
+    ∙ word_at-is known.args.block.now known.args.t known.element-block.value
+        known.element-block-2.value known.element-block-3.value known.element-block-4.value
+        known.element-block.is known.element-block-2.is known.element-block-3.is
+        known.element-block-4.is
+
+pub expand-returns {𝓁} : expand-returns-goal {𝓁}
+expand-returns known =
+    expanded known.args.w.now known.args.t known.element-w.value known.element-w-2.value
+      known.element-w-3.value known.element-w-4.value known.small_sigma1.result
+      known.wrapping_add.result known.small_sigma0.result known.wrapping_add-2.result
+      known.wrapping_add-3.result known.requires.0 known.element-w.is known.element-w-2.is
+      known.element-w-3.is known.element-w-4.is known.small_sigma1.ensures.value
+      known.wrapping_add.ensures.value known.small_sigma0.ensures.value
+      known.wrapping_add-2.ensures.value known.wrapping_add-3.ensures.value
+
+pub schedule-load-init {𝓁} : schedule-load-init-goal {𝓁}
+unfolding fips.schedule
+schedule-load-init known = (omega, length-replicate 64 0, refl)
+
+pub schedule-load-preserved {𝓁} : schedule-load-preserved-goal {𝓁}
+schedule-load-preserved known =
+    (omega (known.load-test.is, known.t.is),
+      length-set known.load.w known.load.t known.word_at-w.result ∙ known.load.invariant.1,
+      rw known.t.is (next-loaded known.load.w known.args.block.now known.load.t known.word_at-w.result
+        (omega (known.load-test.is, known.load.invariant.1)) known.load-test.is
+        known.load.invariant.2 known.word_at-w.ensures.value))
+
+pub schedule-expand-preserved {𝓁} : schedule-expand-preserved-goal {𝓁}
+schedule-expand-preserved known =
+    (omega (known.expand.invariant.0, known.t.is), omega (known.expand-test.is, known.t.is),
+      length-set known.expand.w known.expand.t known.expand-w.result ∙ known.expand.invariant.2,
+      rw known.t.is (next-expanded known.expand.w known.args.block.now known.expand.t
+        known.expand-w.result (omega (known.expand-test.is, known.expand.invariant.2))
+        known.expand.invariant.0 known.expand.invariant.3 known.expand-w.ensures.value))
+
+pub compress-loop-t-init {𝓁} : compress-loop-t-init-goal {𝓁}
+unfolding rounds
+compress-loop-t-init known =
+    (omega, sym (eight known.args.hash.old known.element-hash.value known.element-hash-2.value
+      known.element-hash-3.value known.element-hash-4.value known.element-hash-5.value
+      known.element-hash-6.value known.element-hash-7.value known.element-hash-8.value
+      known.ranges.hash-length known.element-hash.is known.element-hash-2.is known.element-hash-3.is
+      known.element-hash-4.is known.element-hash-5.is known.element-hash-6.is known.element-hash-7.is
+      known.element-hash-8.is))
+
+-- Unfolding `k256` compares the code's table with the standard's.
+pub compress-loop-t-preserved {𝓁} : compress-loop-t-preserved-goal {𝓁}
+unfolding k256
+compress-loop-t-preserved known =
+    (omega (known.loop-t-test.is, known.t.is),
+      rw known.t.is (round-done known.loop-t.a known.loop-t.b known.loop-t.c known.loop-t.d
+        known.loop-t.e known.loop-t.f known.loop-t.g known.loop-t.h known.loop-t.t
+        known.element-value.value known.element-w.value known.big_sigma1.result
+        known.wrapping_add.result known.ch.result known.wrapping_add-2.result
+        known.wrapping_add-3.result known.wrapping_add-t1.result known.big_sigma0.result
+        known.maj.result known.wrapping_add-t2.result known.wrapping_add-a.result
+        known.wrapping_add-e.result known.schedule-w.result known.args.hash.old
+        known.element-value.is known.element-w.is known.loop-t.invariant.1
+        known.big_sigma1.ensures.value known.wrapping_add.ensures.value known.ch.ensures.value
+        known.wrapping_add-2.ensures.value known.wrapping_add-3.ensures.value
+        known.wrapping_add-t1.ensures.value known.big_sigma0.ensures.value known.maj.ensures.value
+        known.wrapping_add-t2.ensures.value known.wrapping_add-a.ensures.value
+        known.wrapping_add-e.ensures.value))
+
+pub compress-returns {𝓁} : compress-returns-goal {𝓁}
+compress-returns known =
+    let start : known.args.hash.old
+        ≡ [ known.element-hash.value, known.element-hash-2.value, known.element-hash-3.value,
+            known.element-hash-4.value, known.element-hash-5.value, known.element-hash-6.value,
+            known.element-hash-7.value, known.element-hash-8.value ] =
+      eight known.args.hash.old known.element-hash.value known.element-hash-2.value
+        known.element-hash-3.value known.element-hash-4.value known.element-hash-5.value
+        known.element-hash-6.value known.element-hash-7.value known.element-hash-8.value
+        known.ranges.hash-length known.element-hash.is known.element-hash-2.is
+        known.element-hash-3.is known.element-hash-4.is known.element-hash-5.is
+        known.element-hash-6.is known.element-hash-7.is known.element-hash-8.is in
+    let all : known.loop-t.t ≡ 64 = omega (known.loop-t.invariant.0, known.loop-t-test.is) in
+      rw (known.end-hash, known.wrapping_add-4.ensures.value, known.wrapping_add-5.ensures.value,
+        known.wrapping_add-6.ensures.value, known.wrapping_add-7.ensures.value,
+        known.wrapping_add-8.ensures.value, known.wrapping_add-9.ensures.value,
+        known.wrapping_add-10.ensures.value, known.wrapping_add-11.ensures.value)
+        (sums-is known.loop-t.a known.loop-t.b known.loop-t.c known.loop-t.d known.loop-t.e
+          known.loop-t.f known.loop-t.g known.loop-t.h known.element-hash.value
+          known.element-hash-2.value known.element-hash-3.value known.element-hash-4.value
+          known.element-hash-5.value known.element-hash-6.value known.element-hash-7.value
+          known.element-hash-8.value known.args.hash.old known.args.block.now
+          (known.loop-t.invariant.1
+            ∙ ap (λ n. rounds n known.schedule-w.result known.args.hash.old) all
+            ∙ ap (λ w. rounds 64 w known.args.hash.old) known.schedule-w.ensures.value)
+          start)
+
+pub sha256_block_data_order-loop-i-init {𝓁} : sha256_block_data_order-loop-i-init-goal {𝓁}
+unfolding hash
+sha256_block_data_order-loop-i-init known = (omega, refl)
+
+pub sha256_block_data_order-loop-i-preserved {𝓁} :
+    sha256_block_data_order-loop-i-preserved-goal {𝓁}
+sha256_block_data_order-loop-i-preserved known =
+    (omega (known.loop-i-test.is, known.i.is),
+      rw known.i.is
+        (known.compress.ensures.value
+        ∙ ap (λ h. fips.compress h known.index.result.now) known.loop-i.invariant.1
+        ∙ next-block known.args.hash.old known.args.bytes.now known.index.result.now known.loop-i.i
+            known.index.ensures.value))
+
+-- ---- Whole messages
+
+pub put-returns {𝓁} : put-returns-goal {𝓁}
+put-returns known =
+    known.end-target
+    ∙ put-is known.args.target.old known.args.source.now known.borrow-split_at_mut.new
+        known.split_at_mut.result.0.old known.split_at_mut.result.0.new
+        known.split_at_mut.result.1.old known.split_at_mut.result.1.new
+        known.split_at_mut-2.result.0.new known.split_at_mut-2.result.1.old
+        known.split_at_mut-2.result.1.new known.args.at known.len.result known.len.ensures.value
+        known.split_at_mut.ensures.front known.split_at_mut.ensures.rest
+        known.split_at_mut.ensures.writes_back known.end-value-2.0 known.split_at_mut-2.ensures.rest
+        (known.end-value-2.1.0 ∙ known.split_at_mut-2.ensures.writes_back)
+        (known.end-value.0 ∙ known.copy_from_slice.ensures.value) known.end-value.1.0
+
+pub SHA256_Init-returns {𝓁} : SHA256_Init-returns-goal {𝓁}
+unfolding iv256
+SHA256_Init-returns known = holds-nothing iv256 (replicate 64 0)
+
+pub SHA224_Init-returns {𝓁} : SHA224_Init-returns-goal {𝓁}
+unfolding iv224
+SHA224_Init-returns known = holds-nothing iv224 (replicate 64 0)
+
+pub bytes_of-loop-i-init {𝓁} : bytes_of-loop-i-init-goal {𝓁}
+unfolding fips.bytes_of
+bytes_of-loop-i-init known = (omega, length-replicate 32 0, refl)
+
+pub bytes_of-loop-i-preserved {𝓁} : bytes_of-loop-i-preserved-goal {𝓁}
+bytes_of-loop-i-preserved known =
+    (omega (known.loop-i-test.is, known.i.is), known.ranges-returned-md.md-length,
+      rw known.i.is
+        (ap (take (4 * (known.loop-i.i + 1)))
+          (known.put.ensures.value
+          ∙ ap (paste (4 * known.loop-i.i) known.loop-i.md) known.to_be_bytes.ensures.value)
+        ∙ bytes-next known.loop-i.md known.args.hash.now known.loop-i.i known.element-hash.value
+            (omega (known.loop-i-test.is, known.loop-i.invariant.1)) known.element-hash.is
+            known.loop-i.invariant.2))
+
+pub SHA256_Update-returns-then-len-num {𝓁} : SHA256_Update-returns-then-len-num-goal {𝓁}
+SHA256_Update-returns-then-len-num known iv message held =
+    rw known.end-c
+      (holds-kept iv message known.args.c.old.h known.args.c.old.data known.borrow-put.new
+        known.args.data.now known.args.c.old.num known.args.c.old.len
+        (known.args.c.old.num + known.len-then-len-num.result) known.wrapping_add-len.result held
+        known.ranges.c-data-length (omega (known.if-len-num.is, known.len-2.ensures.value))
+        known.put.ensures.value
+        (ap (λ n. known.args.c.old.num + n) known.len-then-len-num.ensures.value)
+        (known.wrapping_add-len.ensures.value
+        ∙ ap (λ n. (known.args.c.old.len + n) % 2 ^ 64) known.len.ensures.value))
+
+pub SHA256_Update-returns {𝓁} : SHA256_Update-returns-goal {𝓁}
+SHA256_Update-returns known iv message held =
+    let count : known.count.result ≡ length known.if-num-ne0.rest.now / 64 =
+      known.count.is ∙ ap (λ n. n / 64) known.len-3.ensures.value in
+    let total : known.wrapping_add-len.result
+        ≡ (known.args.c.old.len + length known.args.data.now) % 2 ^ 64 =
+      known.wrapping_add-len.ensures.value
+      ∙ ap (λ n. (known.args.c.old.len + n) % 2 ^ 64) known.len.ensures.value in
+      rw known.end-c (elim known.if-num-ne0.branch [
+        | inl way ↦
+          update-filled iv message known.args.c.old.h known.args.c.old.data known.args.data.now
+            way.split_at-first.result.0.now known.if-num-ne0.rest.now way.borrow-put-then-num-ne0.new
+            known.if-num-ne0.c-h known.borrow-sha256_block_data_order-2.new known.if-num-ne0.c-data
+            known.split_at-tail.result.1.now known.borrow-put-2.new known.args.c.old.num
+            known.args.c.old.len known.count.result known.len-num.result
+            known.wrapping_add-len.result held known.ranges.c-data-length known.ranges.c-invariant.room
+            (omega (known.if-len-num.is, known.len-2.ensures.value)) way.split_at-first.ensures.front
+            (ap (λ r. r.now) way.rest-is ∙ way.split_at-first.ensures.rest)
+            way.put-then-num-ne0.ensures.value
+            (way.c-h-is ∙ way.sha256_block_data_order.ensures.value) count
+            known.sha256_block_data_order-2.ensures.value known.split_at-tail.ensures.rest
+            known.put-2.ensures.value known.len-num.ensures.value total
+        | inr way ↦
+          update-empty iv message known.args.c.old.h known.args.c.old.data known.args.data.now
+            known.borrow-sha256_block_data_order-2.new known.if-num-ne0.c-data
+            known.split_at-tail.result.1.now known.borrow-put-2.new known.args.c.old.num
+            known.args.c.old.len known.count.result known.len-num.result
+            known.wrapping_add-len.result held way.if-num-ne0.is
+            (count ∙ ap (λ r. length r.now / 64) way.rest-is)
+            (known.sha256_block_data_order-2.ensures.value
+            ∙ ap (λ h. hash h known.if-num-ne0.rest.now known.count.result) way.c-h-is
+            ∙ ap (λ r. hash known.args.c.old.h r.now known.count.result) way.rest-is)
+            (known.split_at-tail.ensures.rest
+            ∙ ap (λ r. drop (64 * known.count.result) r.now) way.rest-is)
+            known.put-2.ensures.value known.len-num.ensures.value total
+      ])
+
+pub SHA256_Final-returns {𝓁} : SHA256_Final-returns-goal {𝓁}
+SHA256_Final-returns known iv message held =
+    let count : ℕ = known.if-num-lt56.count in
+    let case : ((known.args.c.now.num < 56) × (count ≡ 1)) ⊎ ((56 ≤ known.args.c.now.num) × (count ≡ 2)) =
+      elim known.if-num-lt56.branch [
+        | inl way ↦ inl (way.if-num-lt56.is, way.count-is)
+        | inr way ↦ inr (way.if-num-lt56.is, way.count-is)
+      ] in
+    let few : count ≤ 2 = elim case [ inl one ↦ omega one.1 | inr two ↦ omega two.1 ] in
+      known.bytes_of.ensures.value
+      ∙ final-is iv message known.args.c.now.h known.args.c.now.data known.split_at.result.0.now
+          known.borrow-put.new known.borrow-put-2.new known.to_be_bytes.result
+          known.borrow-sha256_block_data_order.new known.args.c.now.num known.args.c.now.len count
+          known.wrapping_mul.result held known.ranges.c-data-length known.ranges.c-invariant.room few
+          (fills known.args.c.now.num (length message) count held.count case)
+          known.split_at.ensures.front known.put.ensures.value known.wrapping_mul.ensures.value
+          known.to_be_bytes.range-length known.to_be_bytes.ensures.value known.put-2.ensures.value
+          known.ranges-returned-last-2.last-length known.sha256_block_data_order.ensures.value

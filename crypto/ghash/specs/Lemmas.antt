@@ -1,0 +1,6 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Proofs that other crates may import.
+
+pub mod Chain

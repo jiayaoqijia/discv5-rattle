@@ -1,0 +1,47 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- HKDF, as section 2 of RFC 5869 defines it, for any `HMAC`, which is the RFC's HMAC-Hash: it takes a key and a text.
+-- `HashLen` is the length of its result.
+--
+-- Keys and texts are lists of bytes. This file, HMAC's `Fips.antt` and those of the hash functions are all that a reader
+-- has to compare with the code's contracts.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌
+from native.List use replicate, take
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- Section 2.2: PRK = HMAC-Hash(salt, IKM). A salt that isn't provided is a string of HashLen zeros.
+
+abbrev pub or_zeros : ℕ → List ℕ → List ℕ
+or_zeros HashLen [] = replicate HashLen 0
+or_zeros _ (byte ∷ bytes) = byte ∷ bytes
+
+abbrev pub extract : (List ℕ → List ℕ → List ℕ) → ℕ → List ℕ → List ℕ → List ℕ
+extract HMAC HashLen salt ikm = HMAC (or_zeros HashLen salt) ikm
+
+-- Section 2.3: T(0) is empty, and T(n) = HMAC-Hash(PRK, T(n-1) | info | n). The last part, n, is a single octet, so it
+-- can't be more than 255.
+
+unfoldable pub t : (List ℕ → List ℕ → List ℕ) → List ℕ → List ℕ → ℕ → List ℕ
+t _ _ _ zero = []
+t HMAC prk info (suc n) = HMAC prk (t HMAC prk info n ++ info ++ [ suc n ])
+
+-- T(1) | T(2) | ... | T(n)
+
+unfoldable pub blocks : (List ℕ → List ℕ → List ℕ) → List ℕ → List ℕ → ℕ → List ℕ
+blocks _ _ _ zero = []
+blocks HMAC prk info (suc n) = blocks HMAC prk info n ++ t HMAC prk info (suc n)
+
+-- N = ceil(L/HashLen), and OKM is the first L octets of T(1) | ... | T(N). The RFC asks for L ≤ 255 * HashLen.
+
+abbrev pub ceil_div : ℕ → ℕ → ℕ
+ceil_div a b = (a + (b - 1)) / b
+
+unfoldable pub expand : (List ℕ → List ℕ → List ℕ) → ℕ → List ℕ → List ℕ → ℕ → List ℕ
+expand HMAC HashLen prk info L = take L (blocks HMAC prk info (ceil_div L HashLen))
+
+-- Both steps.
+
+abbrev pub hkdf : (List ℕ → List ℕ → List ℕ) → ℕ → List ℕ → List ℕ → List ℕ → ℕ → List ℕ
+hkdf HMAC HashLen salt ikm info L = expand HMAC HashLen (extract HMAC HashLen salt ikm) info L

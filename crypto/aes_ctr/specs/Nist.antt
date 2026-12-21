@@ -1,0 +1,30 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The counter mode of NIST SP 800-38A, for any block cipher CIPH on blocks of 16 bytes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌^◌
+from Rattle.aes_core.specs.Fips use sum
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from native.List use drop, length, take
+from std.List use List, [], ◌++◌
+
+-- Appendix B.1: the counters T. Each one is the one before plus 1 modulo 2^128, as a number whose first byte is the
+-- most significant one. This is the j-th, counted from 0, if the first one is `first`.
+
+abbrev pub counter : List ℕ → ℕ → List ℕ
+counter first j = big_endian 16 ((of_big_endian first + j) % 2 ^ 128)
+
+-- Section 6.5: block j of the output is block j of the input plus CIPH(T). The input's last block may be shorter, and
+-- then takes only as many bytes of CIPH(T) from the left. `sum` does that, since it stops where the shorter list ends.
+-- These are n blocks from the j-th on.
+
+unfoldable pub blocks : (List ℕ → List ℕ) → List ℕ → ℕ → ℕ → List ℕ → List ℕ
+blocks CIPH first zero j input = []
+blocks CIPH first (suc n) j input =
+    sum (take 16 input) (CIPH (counter first j)) ++ blocks CIPH first n (suc j) (drop 16 input)
+
+-- Encryption and decryption are the same.
+
+abbrev pub ctr : (List ℕ → List ℕ) → List ℕ → List ℕ → List ℕ
+ctr CIPH first input = blocks CIPH first ((length input + 15) / 16) 0 input

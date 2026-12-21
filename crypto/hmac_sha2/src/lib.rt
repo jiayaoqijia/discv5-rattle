@@ -1,0 +1,26 @@
+// Copyright The OpenSSL Project Authors. All Rights Reserved.
+// Licensed under the Apache License 2.0 (the "License").
+// Modified for Rattle in 2026. The changes are under GPL-3.0-only.
+
+//! HMAC with SHA-224, SHA-256, SHA-384 and SHA-512, proved to compute what FIPS 198-1 defines.
+//!
+//! The structure is that of crypto/hmac/hmac.c: a key is turned into two started hashes once, and each text goes on from
+//! them. The hashes are the proved ones of `crypto/sha256` and `crypto/sha512`. `specs/Fips.antt` is the standard, in
+//! AnTT. Nothing here panics, and everything ends.
+//!
+//! Nothing is proved about timing, and no key is erased from memory.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod sha256_mac;
+mod sha512_mac;
+
+pub use sha256_mac::{
+    HMAC_SHA224, HMAC_SHA224_Final, HMAC_SHA224_Init, HMAC_SHA256, HMAC_SHA256_CTX, HMAC_SHA256_Final, HMAC_SHA256_Init,
+    HMAC_SHA256_Init_reuse, HMAC_SHA256_Update,
+};
+pub use sha512_mac::{
+    HMAC_SHA384, HMAC_SHA384_Final, HMAC_SHA384_Init, HMAC_SHA512, HMAC_SHA512_CTX, HMAC_SHA512_Final, HMAC_SHA512_Init,
+    HMAC_SHA512_Init_reuse, HMAC_SHA512_Update,
+};

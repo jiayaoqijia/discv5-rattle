@@ -1,0 +1,61 @@
+// Copyright The OpenSSL Project Authors. All Rights Reserved.
+// Licensed under the Apache License 2.0 (the "License").
+// Modified for Rattle in 2026. The changes are under GPL-3.0-only.
+
+//! HKDF with SHA-384.
+
+use hmac_sha2::{HMAC_SHA384, HMAC_SHA384_Final, HMAC_SHA384_Init, HMAC_SHA512_Update};
+use crate::output::put;
+
+ghost { from Rattle.hkdf_sha2.specs use expand, extract, hkdf };
+ghost { from Rattle.hmac_sha2.specs use hmac };
+ghost { from Rattle.sha512.specs use sha384 };
+
+/// The pseudorandom key of `ikm`. An empty salt stands for 48 zeros.
+pub fn HKDF_SHA384_Extract(salt: &[u8], ikm: &[u8]) -> [u8; 48]
+    ensures { result ≡ extract (hmac sha384 128) 48 salt.now ikm.now }
+{
+    HMAC_SHA384(salt, ikm)
+}
+
+/// Fills `okm` with output keying material from a pseudorandom key. Returns 1, or 0 if `okm` is longer than 255
+/// blocks, which leaves it as it was.
+pub fn HKDF_SHA384_Expand(prk: &[u8], info: &[u8], okm: &mut [u8]) -> i32
+    ensures done {
+        length okm.old ≤ 255 * 48 →
+          (result ≡ pos 1) × (okm.new ≡ expand (hmac sha384 128) 48 prk.now info.now (length okm.old))
+    }
+    ensures too_long { 255 * 48 < length okm.old → (result ≡ pos 0) × (okm.new ≡ okm.old) }
+{
+    if okm.len() > 255 * 48 {
+        return 0;
+    }
+    let start = HMAC_SHA384_Init(prk);
+    let mut prev = [0; 48];
+    let mut i: usize = 0;
+    let mut done = 0;
+    while done < okm.len() {
+        let mut hmac = start;
+        if i > 0 {
+            HMAC_SHA512_Update(&mut hmac, &prev);
+        }
+        i += 1;
+        HMAC_SHA512_Update(&mut hmac, info);
+        HMAC_SHA512_Update(&mut hmac, &[i as u8]);
+        prev = HMAC_SHA384_Final(&hmac);
+        done = put(okm, done, &prev);
+    }
+    1
+}
+
+/// Extracts a key from `ikm` and expands it to fill `okm`. Returns 1, or 0 if `okm` is longer than 255 blocks, which
+/// leaves it as it was.
+pub fn HKDF_SHA384(salt: &[u8], ikm: &[u8], info: &[u8], okm: &mut [u8]) -> i32
+    ensures done {
+        length okm.old ≤ 255 * 48 →
+          (result ≡ pos 1) × (okm.new ≡ hkdf (hmac sha384 128) 48 salt.now ikm.now info.now (length okm.old))
+    }
+    ensures too_long { 255 * 48 < length okm.old → (result ≡ pos 0) × (okm.new ≡ okm.old) }
+{
+    HKDF_SHA384_Expand(&HKDF_SHA384_Extract(salt, ikm), info, okm)
+}

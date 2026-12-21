@@ -1,0 +1,587 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves. The lemmas that they cite are beside this file, and
+-- `Constants` checks the spec itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Bytes
+pub mod Circuit
+pub mod Columns
+pub mod Constants
+pub mod Inverse
+pub mod Places
+pub mod Schedule
+pub mod State
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.aes_core.crate.needs use
+    AES_decrypt-returns-clause-undoes-goal, AES_decrypt-returns-goal, AES_encrypt-returns-goal,
+    bytes-InvSubLong-returns-goal, bytes-InvertLong-returns-goal, bytes-LinearMap-returns-goal, bytes-Mul2-returns-goal,
+    bytes-Mul4-returns-goal, bytes-RotBytes-returns-goal, bytes-SubLong-returns-goal, bytes-SwapPairs-returns-goal,
+    bytes-Twice2-returns-goal, key-KeyExpansion-cast-temp-goal, key-KeyExpansion-expand-init-goal,
+    key-KeyExpansion-expand-preserved-goal, key-KeyExpansion-load-init-goal, key-KeyExpansion-load-preserved-goal,
+    key-RotWord-returns-goal, key-SubWord-returns-goal, key-high-returns-goal, key-low-returns-goal,
+    rounds-Cipher-loop-i-init-goal, rounds-Cipher-loop-i-preserved-goal, rounds-Cipher-returns-goal,
+    rounds-InvCipher-loop-i-init-goal, rounds-InvCipher-loop-i-preserved-goal, rounds-InvCipher-returns-goal,
+    rounds-InvMixLong-returns-goal, rounds-InvShiftHalf-returns-goal, rounds-MixLong-returns-goal,
+    rounds-ShiftHalf-returns-goal, rounds-SwapBytes-returns-goal, rounds-TurnOne-returns-goal,
+    rounds-TurnTwo-returns-goal, rounds-XtimeLong-returns-goal, rounds-load64-returns-goal, rounds-store128-returns-goal
+from Rattle.aes_core.crate.proofs.Bytes use
+    and_of, byte-shl-clean, byte-shr-clean, byte-small, linear-masks, low_of, mask_of, or_of, shl_of, shr_of, xor_of
+from Rattle.aes_core.crate.proofs.Columns use
+    bytes-xor, high, low, mixing-is, spread, swapped, turn1, turn2, unmixing-is, with, xtimes8-is
+from Rattle.aes_core.crate.proofs.Circuit use
+    high-nibble, inv_sub8-is, low-nibble, mul2-small, sub8-is, twice2-08, two-bits, under-mask, under-mask2
+from Rattle.aes_core.crate.proofs.Inverse use given-back
+from Rattle.aes_core.crate.proofs.Places use half-is, swap-bytes, turn-one, turn-two
+from Rattle.aes_core.crate.proofs.Schedule use
+    bytes4-xor, constant, grown, high-half, high4, joined-high, joined-low, loaded, low-half, one-byte, power-next,
+    power-small, rotated, same4, sizes, temp-first, temp-middle, temp-other, turn, turn-next, turn-now, turn-same,
+    turn-start, words-put
+from Rattle.aes_core.crate.proofs.State use
+    a-block, a-round, cipher-keys, each-byte, eight-of, inv-last-round, inv-mixed, inv-round, inv-shifted,
+    inv_cipher-keys, keyed, last-round, mixed, read, shifted, stored
+from Rattle.aes_core.specs.Fips use
+    add_round_key, cipher, inv_cipher, inv_rounds, inv_sbox, key_expansion, power, rot_word, rounds, sbox, schedule,
+    sub_bytes, sum, temp, xtimes
+from Rattle.aes_core.specs.Internal use byte, bytes, bytes4, invert, linear, mul2, mul4, rot1, swap, twice2, words
+from Rattle.aes_core.specs.Lemmas.Keys use bytes-are, pair
+from Rattle.core.specs.Lemmas.Auto use auto
+from native.List use get_or, get_or-set_same, length, set, take
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+-- ---- The S-box: each step on a word is the step of the same name on each of its bytes.
+
+pub bytes-RotBytes-returns {𝓁} : bytes-RotBytes-returns-goal {𝓁}
+unfolding rot1
+bytes-RotBytes-returns known j below =
+    or_of (shr_of 1 0xfe refl omega omega refl below refl) (low_of 7 1 refl omega omega omega below refl)
+
+pub bytes-LinearMap-returns {𝓁} : bytes-LinearMap-returns-goal {𝓁}
+unfolding linear
+bytes-LinearMap-returns known j below =
+    let y1 : byte j known.RotBytes-y.result ≡ rot1 (byte j known.args.x) = known.RotBytes-y.ensures.value j below in
+    let y2 : _ ≡ _ = known.RotBytes-y-2.ensures.value j below ∙ ap rot1 y1 in
+    let y3 : _ ≡ _ = known.RotBytes-y-3.ensures.value j below ∙ ap rot1 y2 in
+    let y4 : _ ≡ _ = known.RotBytes-y-4.ensures.value j below ∙ ap rot1 y3 in
+    let y5 : _ ≡ _ = known.RotBytes-y-5.ensures.value j below ∙ ap rot1 y4 in
+    let y6 : _ ≡ _ = known.RotBytes-y-6.ensures.value j below ∙ ap rot1 y5 in
+    let y7 : _ ≡ _ = known.RotBytes-y-7.ensures.value j below ∙ ap rot1 y6 in
+    let r1 : _ ≡ _ = ap (byte j) known.r.is ∙ and_of refl refl in
+    let r2 : _ ≡ _ = ap (byte j) known.r-2.is ∙ xor_of r1 (and_of y1 refl) in
+    let r3 : _ ≡ _ = ap (byte j) known.r-3.is ∙ xor_of r2 (and_of y2 refl) in
+    let r4 : _ ≡ _ = ap (byte j) known.r-4.is ∙ xor_of r3 (and_of y3 refl) in
+    let r5 : _ ≡ _ = ap (byte j) known.r-5.is ∙ xor_of r4 (and_of y4 refl) in
+    let r6 : _ ≡ _ = ap (byte j) known.r-6.is ∙ xor_of r5 (and_of y5 refl) in
+    let r7 : _ ≡ _ = ap (byte j) known.r-7.is ∙ xor_of r6 (and_of y6 refl) in xor_of r7 (and_of y7 refl)
+
+pub bytes-Mul2-returns {𝓁} : bytes-Mul2-returns-goal {𝓁}
+unfolding mul2
+bytes-Mul2-returns known m j is small even below =
+    let a : ℕ = known.args.a in
+    let b : ℕ = known.args.b in
+    let r1 : byte j known.r.result ≡ bit_and (byte j a) (byte j b) = ap (byte j) known.r.is ∙ and_of refl refl in
+    let r2 : _ ≡ _ = ap (byte j) known.r-2.is ∙ xor_of r1 (shr_of 1 m is omega small even below r1) in
+      xor_of r2
+        (ap (byte j) (under-mask (a * 2 % 2 ^ 64) (b * 2 % 2 ^ 64) a b known.args.hi)
+        ∙ xor_of (and_of (shl_of 1 m is small even below refl) refl) (and_of (shl_of 1 m is small even below refl) refl)
+        ∙ sym (under-mask (byte j a * 2 % 2 ^ 8) (byte j b * 2 % 2 ^ 8) (byte j a) (byte j b) m))
+
+pub bytes-Twice2-returns {𝓁} : bytes-Twice2-returns-goal {𝓁}
+unfolding twice2
+bytes-Twice2-returns known m j is small even below =
+    let r1 : _ ≡ _ = ap (byte j) known.r.is ∙ and_of refl (mask_of m is small below) in
+    let half : byte j (known.r.result / 2) ≡ bit_and (byte j known.args.a) m / 2 =
+      ap (λ n. byte j (n / 2)) known.r.is ∙ shr_of 1 m is omega small even below refl in
+      xor_of (ap (byte j) known.r-2.is ∙ or_of r1 half) (shl_of 1 m is small even below refl)
+
+pub bytes-Mul4-returns {𝓁} : bytes-Mul4-returns-goal {𝓁}
+unfolding mul4
+bytes-Mul4-returns known j below =
+    let r1 : _ ≡ _ = known.Mul2-r.ensures.value 0xaa j refl omega refl below in
+    let t : _ ≡ _ = known.Mul2-t.ensures.value 0xaa j refl omega refl below in
+    let h : _ ≡ _ = ap (byte j) known.h.is ∙ shr_of 2 0xcc refl omega omega refl below r1 in
+    let t2 : ℕ = known.Mul2-t.result * 2 ^ 2 % 2 ^ 64 in
+    let sum : _ ≡ _ =
+      ap (byte j) (under-mask2 t2 known.Mul2-t.result 0xcccccccccccccccc)
+      ∙ xor_of (shl_of 2 0xcc refl omega refl below t) (and_of t (mask_of 0xcc refl omega below))
+      ∙ sym (under-mask2 _ _ 0xcc) in
+      xor_of (ap (byte j) known.r.is ∙ xor_of r1 sum)
+        (known.Twice2.ensures.value 0x22 j refl omega refl below ∙ ap (twice2 0x22) h)
+
+pub bytes-SwapPairs-returns {𝓁} : bytes-SwapPairs-returns-goal {𝓁}
+unfolding swap
+bytes-SwapPairs-returns known j below =
+    or_of (shr_of 2 0xcc refl omega omega refl below refl) (low_of 2 0x33 refl omega omega omega below refl)
+
+pub bytes-InvertLong-returns {𝓁} : bytes-InvertLong-returns-goal {𝓁}
+unfolding invert
+bytes-InvertLong-returns known j below =
+    let a1 : _ ≡ _ = ap (byte j) known.a1.is ∙ xor_of refl (shr_of 4 0xf0 refl omega omega refl below refl) in
+    let norm : _ ≡ _ =
+      known.Mul4-a3.ensures.value j below
+      ∙ ap₂ (mul4 (byte j known.args.x)) (known.SwapPairs.ensures.value j below) a1 in
+    let a5 : _ ≡ _ = known.Twice2-a5.ensures.value 0xa0 j refl omega refl below ∙ ap (twice2 0xa0) norm in
+    let a4 : _ ≡ _ = ap (byte j) known.a4.is ∙ and_of a5 (mask_of 0xc0 refl omega below) in
+    let a6 : _ ≡ _ =
+      ap (byte j) (known.a6.is ∙ ap (λ n. n / 2 ^ 2) known.a4.is) ∙ shr_of 2 0xc0 refl omega omega refl below a5 in
+    let b4 : _ ≡ _ =
+      ap (byte j) known.a4-3.is
+      ∙ or_of (ap (byte j) known.a4-2.is ∙ xor_of a4 (shl_of 2 0xc0 refl omega refl below a5))
+          (known.Twice2.ensures.value 0x20 j refl omega refl below ∙ ap (twice2 0x20) a6) in
+    let clear4 : (i : ℕ) → i < 8 → byte i known.a4-3.result % 2 ^ 4 ≡ 0 = λ i inside.
+      ap (λ n. n % 2 ^ 4)
+        (ap (byte i) known.a4-3.is
+        ∙ or_of
+            (ap (byte i) known.a4-2.is
+            ∙ xor_of (ap (byte i) known.a4.is ∙ and_of refl (mask_of 0xc0 refl omega inside))
+                (shl_of 2 0xc0 refl omega refl inside refl))
+            (known.Twice2.ensures.value 0x20 i refl omega refl inside))
+      ∙ high-nibble _ _ _ (byte-small i known.a6.result) in
+    let a3 : _ ≡ _ =
+      ap (byte j) known.a3-2.is
+      ∙ and_of
+          (ap (byte j) known.a3.is
+          ∙ xor_of norm
+              (byte-shr-clean 4 j known.a4-3.result omega known.a4-3.range clear4 below ∙ ap (λ n. n / 2 ^ 4) b4))
+          (mask_of 0x0f refl omega below) in
+    let a2 : _ ≡ _ = ap (byte j) known.a2.is ∙ xor_of a3 (shr_of 2 0x0c refl omega omega refl below a3) in
+    let c4 : _ ≡ _ = known.Mul2-a4.ensures.value 0x0a j refl omega refl below ∙ ap₂ (mul2 0x0a) a3 a2 in
+    let clear2 : (i : ℕ) → i < 8 → byte i known.Twice2-2.result % 2 ^ 2 ≡ 0 = λ i inside.
+      ap (λ n. n % 2 ^ 2) (known.Twice2-2.ensures.value 0x08 i refl omega refl inside)
+      ∙ twice2-08 _ (byte-small i known.Mul2-a4.result) in
+    let d4 : _ ≡ _ =
+      ap (byte j) known.a4-5.is
+      ∙ and_of
+          (ap (byte j) known.a4-4.is
+          ∙ xor_of c4
+              (byte-shr-clean 2 j known.Twice2-2.result omega known.Twice2-2.range clear2 below
+              ∙ ap (λ n. n / 2 ^ 2)
+                  (known.Twice2-2.ensures.value 0x08 j refl omega refl below ∙ ap (twice2 0x08) c4)))
+          (mask_of 0x03 refl omega below) in
+    let e4 : _ ≡ _ = ap (byte j) known.a4-6.is ∙ xor_of d4 (shr_of 1 0x02 refl omega omega refl below d4) in
+    let small6 : (i : ℕ) → i < 8 → byte i known.a4-6.result < 2 ^ 6 = λ i inside.
+      let d : _ ≡ _ = ap (byte i) known.a4-5.is ∙ and_of refl (mask_of 0x03 refl omega inside) in
+      let is : _ ≡ _ = ap (byte i) known.a4-6.is ∙ xor_of d (shr_of 1 0x02 refl omega omega refl inside d) in
+        subst (λ n. n < 2 ^ 6) (sym is) (two-bits (byte i known.a4-4.result)) in
+    let f4 : _ ≡ _ =
+      ap (byte j) known.a4-7.is
+      ∙ or_of e4 (byte-shl-clean 2 j known.a4-6.result omega small6 below ∙ ap (λ n. n * 2 ^ 2) e4) in
+    let b3 : _ ≡ _ = known.Mul2-a3.ensures.value 0x0a j refl omega refl below ∙ ap₂ (mul2 0x0a) a2 f4 in
+    let small4 : (i : ℕ) → i < 8 → byte i known.Mul2-a3.result < 2 ^ 4 = λ i inside.
+      let a : _ ≡ _ = ap (byte i) known.a3-2.is ∙ and_of refl (mask_of 0x0f refl omega inside) in
+      let is : _ ≡ _ = ap (byte i) known.a2.is ∙ xor_of a (shr_of 2 0x0c refl omega omega refl inside a) in
+      let small : byte i known.a2.result < 2 ^ 4 =
+        subst (λ n. n < 2 ^ 4) (sym is) (low-nibble (byte i known.a3.result)) in
+        subst (λ n. n < 2 ^ 4) (sym (known.Mul2-a3.ensures.value 0x0a i refl omega refl inside))
+          (mul2-small _ (byte i known.a4-7.result) small) in
+    let c3 : _ ≡ _ =
+      ap (byte j) known.a3-3.is
+      ∙ or_of b3 (byte-shl-clean 4 j known.Mul2-a3.result omega small4 below ∙ ap (λ n. n * 2 ^ 4) b3) in
+      known.Mul4.ensures.value j below
+      ∙ ap₂ (λ a b. mul4 a b (byte j known.a3-3.result)) a1 (known.SwapPairs-2.ensures.value j below ∙ ap swap a1)
+      ∙ ap (mul4 _ _) c3
+
+pub bytes-SubLong-returns {𝓁} : bytes-SubLong-returns-goal {𝓁}
+bytes-SubLong-returns known j below =
+    let b : ℕ = byte j known.args.w in
+    let first : byte j known.LinearMap.result ≡ linear 0xdd 0x57 0x1c 0x4a 0x42 0x64 0xe0 0 b =
+      known.LinearMap.ensures.value j below
+      ∙ linear-masks j below 0xdd 0x57 0x1c 0x4a 0x42 0x64 0xe0 0 b
+          (omega, omega, omega, omega, omega, omega, omega, omega) in
+    let last : byte j known.LinearMap-2.result
+        ≡ linear 0x39 0x3f 0 0x97 0x9b 0x3c 0xdd 0x72 (byte j known.InvertLong.result) =
+      known.LinearMap-2.ensures.value j below
+      ∙ linear-masks j below 0x39 0x3f 0 0x97 0x9b 0x3c 0xdd 0x72 _
+          (omega, omega, omega, omega, omega, omega, omega, omega) in
+      xor_of
+        (last
+        ∙ ap (linear 0x39 0x3f 0 0x97 0x9b 0x3c 0xdd 0x72) (known.InvertLong.ensures.value j below ∙ ap invert first))
+        (mask_of 0x63 refl omega below)
+      ∙ sub8-is b (byte-small j known.args.w)
+
+pub bytes-InvSubLong-returns {𝓁} : bytes-InvSubLong-returns-goal {𝓁}
+bytes-InvSubLong-returns known j below =
+    let b : ℕ = byte j known.args.w in
+    let first : byte j known.LinearMap.result
+        ≡ linear 0xfd 0x5e 0xf3 0xf5 0x78 0x77 0x15 0xa5 (bit_xor b 0x63) =
+      known.LinearMap.ensures.value j below
+      ∙ linear-masks j below 0xfd 0x5e 0xf3 0xf5 0x78 0x77 0x15 0xa5 _
+          (omega, omega, omega, omega, omega, omega, omega, omega)
+      ∙ ap (linear 0xfd 0x5e 0xf3 0xf5 0x78 0x77 0x15 0xa5) (xor_of refl (mask_of 0x63 refl omega below)) in
+    let last : byte j known.LinearMap-2.result
+        ≡ linear 0xb5 0x40 0x80 0x16 0xeb 0x97 0xfb 0x7d (byte j known.InvertLong.result) =
+      known.LinearMap-2.ensures.value j below
+      ∙ linear-masks j below 0xb5 0x40 0x80 0x16 0xeb 0x97 0xfb 0x7d _
+          (omega, omega, omega, omega, omega, omega, omega, omega) in
+      last
+      ∙ ap (linear 0xb5 0x40 0x80 0x16 0xeb 0x97 0xfb 0x7d) (known.InvertLong.ensures.value j below ∙ ap invert first)
+      ∙ inv_sub8-is b (byte-small j known.args.w)
+
+-- ---- The steps of a round, on one word
+
+pub rounds-XtimeLong-returns {𝓁} : rounds-XtimeLong-returns-goal {𝓁}
+rounds-XtimeLong-returns known j below =
+    let w : ℕ = known.args.w in
+    let b : (i : ℕ) → i < 8 → byte i known.b.result ≡ bit_and (byte i w) 0x80 = λ i inside.
+      ap (byte i) known.b.is ∙ and_of refl (mask_of 0x80 refl omega inside) in
+    let a : (i : ℕ) → i < 8 → byte i known.a.result ≡ bit_xor (byte i w) (bit_and (byte i w) 0x80) = λ i inside.
+      ap (byte i) known.a.is ∙ xor_of refl (b i inside) in
+    let clear : (i : ℕ) → i < 8 → byte i known.b.result % 128 ≡ 0 = λ i inside.
+      ap (λ n. n % 128) (b i inside) ∙ high (byte i w) (byte-small i w) in
+    let fits : (i : ℕ) → i < 8 → byte i known.a.result < 2 ^ (8 - 1) = λ i inside.
+      subst (λ n. n < 2 ^ (8 - 1)) (sym (a i inside)) (low (byte i w) (byte-small i w)) in
+      xor_of
+        (and_of (spread known.b.result j known.b.range clear below ∙ ap (λ h. h - h / 2 ^ 7) (b j below))
+          (mask_of 0x1b refl omega below))
+        (byte-shl-clean 1 j known.a.result omega fits below ∙ ap (λ n. n * 2 ^ 1) (a j below))
+      ∙ xtimes8-is (byte j w) (byte-small j w)
+
+pub rounds-ShiftHalf-returns {𝓁} : rounds-ShiftHalf-returns-goal {𝓁}
+rounds-ShiftHalf-returns known =
+    let a : ℕ = known.args.a in let b : ℕ = known.args.b in half-is a a b b b a
+
+pub rounds-InvShiftHalf-returns {𝓁} : rounds-InvShiftHalf-returns-goal {𝓁}
+rounds-InvShiftHalf-returns known =
+    let a : ℕ = known.args.a in let b : ℕ = known.args.b in half-is a b a b a b
+
+pub rounds-TurnTwo-returns {𝓁} : rounds-TurnTwo-returns-goal {𝓁}
+rounds-TurnTwo-returns known = turn-two known.args.x
+
+pub rounds-SwapBytes-returns {𝓁} : rounds-SwapBytes-returns-goal {𝓁}
+rounds-SwapBytes-returns known = swap-bytes known.args.x
+
+pub rounds-TurnOne-returns {𝓁} : rounds-TurnOne-returns-goal {𝓁}
+rounds-TurnOne-returns known = turn-one known.args.x
+
+pub rounds-MixLong-returns {𝓁} : rounds-MixLong-returns-goal {𝓁}
+rounds-MixLong-returns known =
+    let w : ℕ = known.args.w in
+    let x : bytes known.XtimeLong-x.result ≡ map xtimes (bytes w) =
+      each-byte xtimes w known.XtimeLong-x.result known.XtimeLong-x.ensures.value in
+    let s1 : bytes known.s.result ≡ with turn2 (bytes w) =
+      ap bytes known.s.is ∙ bytes-xor w known.TurnTwo.result ∙ ap (sum (bytes w)) known.TurnTwo.ensures.value in
+    let s2 : bytes known.s-2.result ≡ with swapped (with turn2 (bytes w)) =
+      ap bytes known.s-2.is ∙ bytes-xor known.s.result known.SwapBytes.result
+      ∙ ap (sum (bytes known.s.result)) known.SwapBytes.ensures.value
+      ∙ ap (with swapped) s1 in
+    let s3 : bytes known.s-3.result
+        ≡ sum (with swapped (with turn2 (bytes w))) (sum (bytes w) (map xtimes (bytes w))) =
+      ap bytes known.s-3.is ∙ bytes-xor known.s-2.result (bit_xor w known.XtimeLong-x.result)
+      ∙ ap₂ sum s2 (bytes-xor w known.XtimeLong-x.result ∙ ap (sum (bytes w)) x) in
+      bytes-xor known.s-3.result known.TurnOne.result
+      ∙ ap₂ sum s3 (known.TurnOne.ensures.value ∙ ap turn1 x)
+      ∙ mixing-is (byte 0 w) (byte 1 w) (byte 2 w) (byte 3 w) (byte 4 w) (byte 5 w) (byte 6 w) (byte 7 w)
+
+pub rounds-InvMixLong-returns {𝓁} : rounds-InvMixLong-returns-goal {𝓁}
+rounds-InvMixLong-returns known =
+    let w : ℕ = known.args.w in
+    let four : bytes known.XtimeLong-x.result ≡ map xtimes (map xtimes (bytes w)) =
+      each-byte xtimes known.XtimeLong.result known.XtimeLong-x.result known.XtimeLong-x.ensures.value
+      ∙ ap (map xtimes) (each-byte xtimes w known.XtimeLong.result known.XtimeLong.ensures.value) in
+    let x : bytes known.x.result ≡ with turn2 (map xtimes (map xtimes (bytes w))) =
+      ap bytes known.x.is ∙ bytes-xor known.XtimeLong-x.result known.TurnTwo.result
+      ∙ ap (sum (bytes known.XtimeLong-x.result)) known.TurnTwo.ensures.value
+      ∙ ap (with turn2) four in
+    let eight : bytes known.XtimeLong-x-2.result ≡ map xtimes (bytes known.x.result) =
+      each-byte xtimes known.x.result known.XtimeLong-x-2.result known.XtimeLong-x-2.ensures.value in
+    let last : bytes known.x-2.result ≡ with swapped (map xtimes (bytes known.x.result)) =
+      ap bytes known.x-2.is ∙ bytes-xor known.XtimeLong-x-2.result known.SwapBytes.result
+      ∙ ap (sum (bytes known.XtimeLong-x-2.result)) known.SwapBytes.ensures.value
+      ∙ ap (with swapped) eight in
+      bytes-xor known.s.result known.x-2.result
+      ∙ ap₂ sum
+          (ap bytes known.s.is ∙ bytes-xor known.MixLong-s.result known.x.result
+          ∙ ap₂ sum known.MixLong-s.ensures.value x)
+          (last ∙ ap (λ s. with swapped (map xtimes s)) x)
+      ∙ unmixing-is (byte 0 w) (byte 1 w) (byte 2 w) (byte 3 w) (byte 4 w) (byte 5 w) (byte 6 w) (byte 7 w)
+          (byte-small 0 w) (byte-small 1 w) (byte-small 2 w) (byte-small 3 w) (byte-small 4 w) (byte-small 5 w)
+          (byte-small 6 w) (byte-small 7 w)
+
+pub rounds-load64-returns {𝓁} : rounds-load64-returns-goal {𝓁}
+rounds-load64-returns known =
+    bytes-are known.from_le_bytes.result
+    ∙ known.from_le_bytes.ensures.value.1
+    ∙ eight-of known.args.inp.now known.args.pos _ _ _ _ _ _ _ _ known.element-inp.is known.element-inp-2.is
+        known.element-inp-3.is known.element-inp-4.is known.element-inp-5.is known.element-inp-6.is
+        known.element-inp-7.is known.element-inp-8.is
+
+pub rounds-store128-returns {𝓁} : rounds-store128-returns-goal {𝓁}
+rounds-store128-returns known =
+    let a : _ ≡ _ = known.to_le_bytes-a.ensures.value ∙ sym (bytes-are known.args.s0) in
+    let b : _ ≡ _ = known.to_le_bytes-b.ensures.value ∙ sym (bytes-are known.args.s1) in
+      ap₂ ◌++◌
+        (stored _ _ _ _ _ _ _ _ _ _ a known.element-a.is known.element-a-2.is known.element-a-3.is
+          known.element-a-4.is known.element-a-5.is known.element-a-6.is known.element-a-7.is known.element-a-8.is)
+        (stored _ _ _ _ _ _ _ _ _ _ b known.element-b.is known.element-b-2.is known.element-b-3.is
+          known.element-b-4.is known.element-b-5.is known.element-b-6.is known.element-b-7.is known.element-b-8.is)
+
+-- ---- Whole blocks
+
+pub rounds-Cipher-loop-i-init {𝓁} : rounds-Cipher-loop-i-init-goal {𝓁}
+unfolding rounds
+rounds-Cipher-loop-i-init known =
+    let ks : List ℕ = known.args.w.now in
+    let start : _ ≡ _ =
+      ap₂ pair known.s0.is known.s1.is
+      ∙ keyed ks 0 known.load64.result known.load64-2.result known.element-w.value known.element-w-2.value
+          (omega known.ranges.w-length) (read ks 0 _ known.element-w.is) (read ks 1 _ known.element-w-2.is)
+      ∙ ap (add_round_key (words ks) 0)
+          (a-block known.args.inp.now known.load64.result known.load64-2.result known.ranges.inp-length
+            known.load64.ensures.value known.load64-2.ensures.value) in (omega, omega, start)
+
+pub rounds-Cipher-loop-i-preserved {𝓁} : rounds-Cipher-loop-i-preserved-goal {𝓁}
+rounds-Cipher-loop-i-preserved known =
+    let i : ℕ = known.loop-i.i in
+    let old : _ × _ × _ = known.loop-i.invariant in
+    let is : i ≡ suc (i - 1) = omega old.0 in
+    let next : known.i.result - 1 ≡ suc (i - 1) = omega (old.0, known.i.is) in
+    let step : _ ≡ _ =
+      ap₂ pair known.s0-2.is known.s1-2.is
+      ∙ a-round known.args.w.now known.args.inp.now (i - 1) i known.loop-i.s0 known.loop-i.s1 known.SubLong-t0.result
+          known.SubLong-t1.result known.ShiftHalf.result known.ShiftHalf-2.result known.MixLong.result
+          known.MixLong-2.result known.element-w-3.value known.element-w-4.value
+          (omega (known.loop-i-test.is, known.requires, known.ranges.w-length)) is old.2
+          (ap₂ ◌++◌ (each-byte sbox _ _ known.SubLong-t0.ensures.value)
+            (each-byte sbox _ _ known.SubLong-t1.ensures.value))
+          (shifted _ _ _ _ known.ShiftHalf.ensures.value known.ShiftHalf-2.ensures.value)
+          (mixed _ _ _ _ known.MixLong.ensures.value known.MixLong-2.ensures.value) known.element-w-3.is
+          known.element-w-4.is
+      ∙ ap (λ n. rounds (words known.args.w.now) n known.args.inp.now) (sym next) in
+      (omega known.i.is, omega (known.i.is, known.loop-i-test.is, old.0), step)
+
+pub rounds-Cipher-returns {𝓁} : rounds-Cipher-returns-goal {𝓁}
+rounds-Cipher-returns known =
+    let old : _ × _ × _ = known.loop-i.invariant in
+    let nr : ℕ = known.args.nr in
+    let is : known.loop-i.i - 1 ≡ nr - 1 = omega (old.0, old.1, known.loop-i-test.is) in
+      known.store128.ensures.value
+      ∙ ap₂ pair known.s0-2.is known.s1-2.is
+      ∙ last-round known.args.w.now known.args.inp.now nr known.loop-i.s0 known.loop-i.s1 known.SubLong-t0-2.result
+          known.SubLong-t1-2.result known.ShiftHalf-3.result known.ShiftHalf-4.result known.element-w-3.value
+          known.element-w-4.value (omega (known.requires, known.ranges.w-length))
+          (old.2 ∙ ap (λ n. rounds (words known.args.w.now) n known.args.inp.now) is)
+          (ap₂ ◌++◌ (each-byte sbox _ _ known.SubLong-t0-2.ensures.value)
+            (each-byte sbox _ _ known.SubLong-t1-2.ensures.value))
+          (shifted _ _ _ _ known.ShiftHalf-3.ensures.value known.ShiftHalf-4.ensures.value) known.element-w-3.is
+          known.element-w-4.is
+
+pub rounds-InvCipher-loop-i-init {𝓁} : rounds-InvCipher-loop-i-init-goal {𝓁}
+unfolding inv_rounds
+rounds-InvCipher-loop-i-init known =
+    let ks : List ℕ = known.args.w.now in
+    let nr : ℕ = known.args.nr in
+    let none : 0 ≡ nr - nr = omega in
+    let start : _ ≡ _ =
+      ap₂ pair known.s0.is known.s1.is
+      ∙ keyed ks nr known.load64.result known.load64-2.result known.element-w.value known.element-w-2.value
+          (omega (known.ranges.w-length, known.requires)) (read ks (2 * nr) _ known.element-w.is)
+          (read ks (2 * nr + 1) _ known.element-w-2.is)
+      ∙ ap (add_round_key (words ks) nr)
+          (a-block known.args.inp.now known.load64.result known.load64-2.result known.ranges.inp-length
+            known.load64.ensures.value known.load64-2.ensures.value)
+      ∙ ap (λ n. inv_rounds nr (words ks) n known.args.inp.now) none in (omega, omega, start)
+
+pub rounds-InvCipher-loop-i-preserved {𝓁} : rounds-InvCipher-loop-i-preserved-goal {𝓁}
+rounds-InvCipher-loop-i-preserved known =
+    let i : ℕ = known.loop-i.i in
+    let nr : ℕ = known.args.nr in
+    let old : _ × _ × _ = known.loop-i.invariant in
+    let is : known.i.result ≡ nr - suc (nr - i) = omega (old.0, known.i.is, known.loop-i-test.is) in
+    let next : suc (nr - i) ≡ nr - known.i.result = omega (old.0, known.i.is, known.loop-i-test.is) in
+    let step : _ ≡ _ =
+      inv-round known.args.w.now known.args.inp.now nr (nr - i) known.i.result known.loop-i.s0 known.loop-i.s1
+        known.InvShiftHalf.result known.InvShiftHalf-2.result known.InvSubLong-t0.result known.InvSubLong-t1.result
+        known.InvMixLong-s0.result known.InvMixLong-s1.result known.element-w-3.value known.element-w-4.value
+        (omega (old.0, known.i.is, known.requires, known.ranges.w-length)) is old.2
+        (inv-shifted _ _ _ _ known.InvShiftHalf.ensures.value known.InvShiftHalf-2.ensures.value)
+        (ap₂ ◌++◌ (each-byte inv_sbox _ _ known.InvSubLong-t0.ensures.value)
+          (each-byte inv_sbox _ _ known.InvSubLong-t1.ensures.value))
+        known.element-w-3.is known.element-w-4.is
+        (inv-mixed _ _ _ _ known.InvMixLong-s0.ensures.value known.InvMixLong-s1.ensures.value)
+      ∙ ap (λ n. inv_rounds nr (words known.args.w.now) n known.args.inp.now) next in
+      (omega (old.0, known.i.is), omega (old.0, known.i.is, known.loop-i-test.is), step)
+
+pub rounds-InvCipher-returns {𝓁} : rounds-InvCipher-returns-goal {𝓁}
+rounds-InvCipher-returns known =
+    let i : ℕ = known.loop-i.i in
+    let nr : ℕ = known.args.nr in
+    let old : _ × _ × _ = known.loop-i.invariant in
+    let is : nr - i ≡ nr - 1 = omega (old.0, old.1, known.loop-i-test.is) in
+      known.store128.ensures.value
+      ∙ inv-last-round known.args.w.now known.args.inp.now nr known.loop-i.s0 known.loop-i.s1
+          known.InvShiftHalf-3.result known.InvShiftHalf-4.result known.InvSubLong-t0-2.result
+          known.InvSubLong-t1-2.result known.element-w-3.value known.element-w-4.value (omega known.ranges.w-length)
+          (old.2 ∙ ap (λ n. inv_rounds nr (words known.args.w.now) n known.args.inp.now) is)
+          (inv-shifted _ _ _ _ known.InvShiftHalf-3.ensures.value known.InvShiftHalf-4.ensures.value)
+          (ap₂ ◌++◌ (each-byte inv_sbox _ _ known.InvSubLong-t0-2.ensures.value)
+            (each-byte inv_sbox _ _ known.InvSubLong-t1-2.ensures.value))
+          known.element-w-3.is known.element-w-4.is
+
+-- ---- The key schedule
+
+pub key-low-returns {𝓁} : key-low-returns-goal {𝓁}
+key-low-returns known = low-half known.args.x
+
+pub key-high-returns {𝓁} : key-high-returns-goal {𝓁}
+key-high-returns known = high-half known.args.x
+
+pub key-SubWord-returns {𝓁} : key-SubWord-returns-goal {𝓁}
+key-SubWord-returns known =
+    let s : (j : ℕ) → j < 8 → _ ≡ _ = known.SubLong.ensures.value in
+      known.low.ensures.value ∙ same4 (s 0 omega) (s 1 omega) (s 2 omega) (s 3 omega)
+
+pub key-RotWord-returns {𝓁} : key-RotWord-returns-goal {𝓁}
+key-RotWord-returns known = rotated known.args.w known.ranges.w
+
+pub key-KeyExpansion-load-init {𝓁} : key-KeyExpansion-load-init-goal {𝓁}
+unfolding key_expansion
+key-KeyExpansion-load-init known = (omega, refl)
+
+pub key-KeyExpansion-load-preserved {𝓁} : key-KeyExpansion-load-preserved-goal {𝓁}
+key-KeyExpansion-load-preserved known =
+    let nk : ℕ = known.args.nk in
+    let key : List ℕ = known.args.key.now in
+    let i : ℕ = known.load.i in
+    let l : List ℕ = known.load.w in
+    let v : ℕ = known.load64-w.result in
+    let old : _ × _ = known.load.invariant in
+    let size : _ × _ = sizes nk known.n.result known.requires.0 known.n.is in
+    let next : suc i ≡ known.i.result = omega known.i.is in
+    let step : words (take (suc i) (set l i v)) ≡ key_expansion nk key (2 * suc i) =
+      words-put l i v (omega (known.load-test.is, size.0, known.ranges-load.w-length))
+      ∙ loaded nk key (words (take i l)) i v (omega (known.load-test.is, size.1)) old.1
+          known.load64-w.ensures.value in
+      (omega (known.load-test.is, known.i.is),
+        subst (λ m. words (take m (set l i v)) ≡ key_expansion nk key (2 * m)) next step)
+
+pub key-KeyExpansion-expand-init {𝓁} : key-KeyExpansion-expand-init-goal {𝓁}
+unfolding power
+key-KeyExpansion-expand-init known =
+    let n : ℕ = known.n.result in
+    let old : _ × _ = known.load.invariant in
+    let size : _ × _ = sizes known.args.nk n known.requires.0 known.n.is in
+    let is : n ≡ known.load.i = omega (old.0, known.load-test.is) in
+      (omega is, omega (is, size.1, known.requires.1), old.1,
+        ap (λ m. get_or known.load.w (m - 1) 0) (sym is) ∙ read known.load.w (n - 1) _ known.element-w.is,
+        ap (power 2) (sym (turn-start n size.0) ∙ ap (turn n) is))
+
+pub key-KeyExpansion-cast-temp {𝓁} : key-KeyExpansion-cast-temp-goal {𝓁}
+key-KeyExpansion-cast-temp known =
+    let old : _ × _ × _ × _ × _ = known.expand.invariant in
+      omega (old.4, power-small (turn known.n.result known.expand.i))
+
+pub key-KeyExpansion-expand-preserved {𝓁} : key-KeyExpansion-expand-preserved-goal {𝓁}
+key-KeyExpansion-expand-preserved known =
+    let nk : ℕ = known.args.nk in
+    let key : List ℕ = known.args.key.now in
+    let n : ℕ = known.n.result in
+    let i : ℕ = known.expand.i in
+    let l : List ℕ = known.expand.w in
+    let rc : ℕ = known.expand.rcon in
+    let old : _ × _ × _ × _ × _ = known.expand.invariant in
+    let size : _ × _ = sizes nk n known.requires.0 known.n.is in
+    let some : 1 ≤ i = omega (size.0, old.0) in
+    let inside : i < length l =
+      omega (known.expand-test.is, known.requires.0, known.requires.1, known.ranges-expand.w-length) in
+    let fits : i ≤ length l = omega inside in
+    let prev4 : bytes4 known.high-temp.result ≡ high4 known.expand.prev = known.high-temp.ensures.value in
+    let goal : ℕ → ℕ → Type 0 = λ t r.
+      (bytes4 t ≡ temp (2 * n) (words (take i l)) (2 * i)) × (r ≡ power 2 (turn n (suc i))) in
+    let both : goal known.if-i-eq0.temp known.if-i-eq0.rcon = elim known.if-i-eq0.branch [
+        | inl way ↦
+          let first : i % n ≡ 0 = way.if-i-eq0.is in
+          let small : rc < 256 = omega (old.4, power-small (turn n i)) in
+          let t : bytes4 way.temp.result ≡ temp (2 * n) (words (take i l)) (2 * i) =
+            ap bytes4 way.temp.is
+            ∙ bytes4-xor way.SubWord.result rc
+            ∙ ap₂ sum
+                (way.SubWord.ensures.value
+                ∙ ap sub_bytes (way.RotWord.ensures.value ∙ ap rot_word prev4))
+                (constant rc small ∙ ap (λ c. [ c, 0, 0, 0 ]) (old.4 ∙ ap (power 2) (turn-now n i size.0 first)))
+            ∙ sym (temp-first n l i known.expand.prev size.0 some fits old.3 first) in
+          let r : way.XtimeLong-rcon.result ≡ power 2 (turn n (suc i)) =
+            one-byte rc way.XtimeLong-rcon.result small way.XtimeLong-rcon.range way.XtimeLong-rcon.ensures.value
+            ∙ ap xtimes old.4
+            ∙ sym (power-next (turn n i))
+            ∙ ap (power 2) (sym (turn-next n i size.0 first old.0)) in
+            (ap bytes4 way.temp-is ∙ t, way.rcon-is ∙ r)
+        | inr way ↦
+          let later : 0 < i % n = omega way.if-i-eq0.is in
+          let r : rc ≡ power 2 (turn n (suc i)) = old.4 ∙ ap (power 2) (sym (turn-same n i size.0 later)) in
+          let t : bytes4 way.after-if-nk-gt6.temp ≡ temp (2 * n) (words (take i l)) (2 * i) =
+            elim way.after-if-nk-gt6.branch [
+              | inl mid ↦
+                let four : n ≡ 4 = omega (size.0, size.1, mid.if-nk-gt6.is) in
+                let two : i % 4 ≡ 2 = subst (λ m. i % m ≡ 2) four mid.if-i-eq2.is in
+                let is : temp (2 * n) (words (take i l)) (2 * i) ≡ sub_bytes (high4 known.expand.prev) =
+                  ap (λ m. temp (2 * m) (words (take i l)) (2 * i)) four
+                  ∙ temp-middle l i known.expand.prev some fits old.3 two in
+                  ap bytes4 mid.temp-is ∙ mid.SubWord-temp.ensures.value ∙ ap sub_bytes prev4 ∙ sym is
+              | inr other ↦
+                let not_middle : n ≡ 4 → i % n ≡ 2 → ⊥ = λ four two.
+                  elim other.not-then-nk-gt6.branch [
+                    | inl few ↦ absurd (omega (four, size.1, few.if-nk-gt6.is))
+                    | inr not ↦ not.if-i-eq2.is two
+                  ] in
+                  ap bytes4 other.temp-is ∙ prev4
+                  ∙ sym (temp-other n l i known.expand.prev size.0 some fits old.3 later not_middle)
+            ] in
+            (ap bytes4 way.temp-is ∙ t, way.rcon-is ∙ r)
+      ] in
+    let was : ℕ = known.element-w-2.value in
+    let lo : bytes4 known.lo.result ≡ sum (bytes4 was) (bytes4 known.if-i-eq0.temp) =
+      ap bytes4 known.lo.is ∙ bytes4-xor known.low.result known.if-i-eq0.temp
+      ∙ ap (λ a. sum a (bytes4 known.if-i-eq0.temp)) known.low.ensures.value in
+    let hi : bytes4 known.hi.result ≡ sum (high4 was) (bytes4 known.lo.result) =
+      ap bytes4 known.hi.is ∙ bytes4-xor known.high.result known.lo.result
+      ∙ ap (λ a. sum a (bytes4 known.lo.result)) known.high.ensures.value in
+    let low_part : bytes4 known.prev.result ≡ bytes4 known.lo.result =
+      ap bytes4 known.prev.is ∙ joined-low known.lo.result known.hi.result in
+    let high_part : high4 known.prev.result ≡ bytes4 known.hi.result =
+      ap high4 known.prev.is ∙ joined-high known.lo.result known.hi.result known.lo.range in
+    let step : words (take (suc i) (set l i known.prev.result)) ≡ key_expansion nk key (2 * suc i) =
+      words-put l i known.prev.result inside
+      ∙ ap₂ (λ a b. words (take i l) ++ [ a, b ]) low_part high_part
+      ∙ grown n key l i was known.lo.result known.hi.result (bytes4 known.if-i-eq0.temp) size.0 old.0 fits
+          (old.2 ∙ ap (λ m. key_expansion m key (2 * i)) size.1) (read l (i - n) was known.element-w-2.is) both.0 lo
+          hi
+      ∙ ap (λ m. key_expansion m key (2 * suc i)) (sym size.1) in
+    let next : suc i ≡ known.i.result = omega known.i.is in
+    let back : known.i.result - 1 ≡ i = omega known.i.is in
+      (omega (known.i.is, old.0), omega (known.i.is, known.expand-test.is),
+        subst (λ m. words (take m (set l i known.prev.result)) ≡ key_expansion nk key (2 * m)) next step,
+        ap (λ m. get_or (set l i known.prev.result) m 0) back ∙ get_or-set_same l i known.prev.result 0 inside,
+        both.1 ∙ ap (λ m. power 2 (turn n m)) next)
+
+-- ---- The public functions
+
+pub AES_encrypt-returns {𝓁} : AES_encrypt-returns-goal {𝓁}
+AES_encrypt-returns known k holds =
+    known.Cipher.ensures.value
+    ∙ cipher-keys known.args.key.now.rd_key known.args.inp.now known.args.key.now.rounds
+        (omega (known.ranges.key-rd_key-length, known.ranges.key-invariant))
+    ∙ ap₂ (λ n w. cipher n w known.args.inp.now) holds.number holds.keys
+
+pub AES_decrypt-returns {𝓁} : AES_decrypt-returns-goal {𝓁}
+AES_decrypt-returns known k holds =
+    known.InvCipher.ensures.value
+    ∙ inv_cipher-keys known.args.key.now.rd_key known.args.inp.now known.args.key.now.rounds
+        (omega (known.ranges.key-rd_key-length, known.ranges.key-invariant))
+    ∙ ap₂ (λ n w. inv_cipher n w known.args.inp.now) holds.number holds.keys
+
+pub AES_decrypt-returns-clause-undoes {𝓁} : AES_decrypt-returns-clause-undoes-goal {𝓁}
+AES_decrypt-returns-clause-undoes known k p holds block is =
+    let nr : ℕ = known.args.key.now.rounds in
+      known.InvCipher.ensures.value
+      ∙ ap (inv_cipher nr (words known.args.key.now.rd_key))
+          (is ∙ ap (λ n. cipher n (schedule k) p) (sym holds.number))
+      ∙ given-back known.args.key.now.rd_key p nr (schedule k) block (omega holds.number)
+          (omega (known.ranges.key-rd_key-length, known.ranges.key-invariant)) holds.keys

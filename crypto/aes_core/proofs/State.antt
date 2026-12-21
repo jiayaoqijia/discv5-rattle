@@ -1,0 +1,183 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Each step of a round, on a state that two words hold.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.aes_core.crate.proofs.Columns use bytes-xor
+from Rattle.aes_core.specs.Fips use
+    add_round_key, cipher, inv_cipher, inv_mix, inv_mix_columns, inv_rounds, inv_sbox,
+    inv_shift_rows, inv_sub_bytes, mix, mix_columns, round_key, rounds, sbox, shift_rows, sub_bytes,
+    sum
+from Rattle.aes_core.specs.Internal use byte, bytes, words
+from Rattle.aes_core.specs.Lemmas.Keys use pair, round_key-is, same-keys, same8
+from native.List use
+    drop, get_elem?, get_or, length, length-drop, take, take-append-drop, take_of_length-le
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- SubBytes, or its inverse.
+pub each-byte : (f : ℕ → ℕ) (s t : ℕ) → ((j : ℕ) → j < 8 → byte j t ≡ f (byte j s)) → bytes t ≡ map f (bytes s)
+each-byte f s t h =
+    same8 (h 0 omega) (h 1 omega) (h 2 omega) (h 3 omega) (h 4 omega) (h 5 omega) (h 6 omega) (h 7 omega)
+
+pub shifted : (a b s t : ℕ) →
+    bytes s ≡ [ byte 0 a, byte 5 a, byte 2 b, byte 7 b, byte 4 a, byte 1 b, byte 6 b, byte 3 a ] →
+    bytes t ≡ [ byte 0 b, byte 5 b, byte 2 a, byte 7 a, byte 4 b, byte 1 a, byte 6 a, byte 3 b ] →
+    pair s t ≡ shift_rows (pair a b)
+unfolding shift_rows
+shifted a b s t p q = ap₂ ◌++◌ p q
+
+pub inv-shifted : (a b s t : ℕ) →
+    bytes s ≡ [ byte 0 a, byte 5 b, byte 2 b, byte 7 a, byte 4 a, byte 1 a, byte 6 b, byte 3 b ] →
+    bytes t ≡ [ byte 0 b, byte 5 a, byte 2 a, byte 7 b, byte 4 b, byte 1 b, byte 6 a, byte 3 a ] →
+    pair s t ≡ inv_shift_rows (pair a b)
+unfolding inv_shift_rows
+inv-shifted a b s t p q = ap₂ ◌++◌ p q
+
+pub mixed : (a b s t : ℕ) →
+    bytes s ≡ mix (bytes a) 0 ++ mix (bytes a) 1 → bytes t ≡ mix (bytes b) 0 ++ mix (bytes b) 1 →
+    pair s t ≡ mix_columns (pair a b)
+unfolding mix_columns
+mixed a b s t p q = ap₂ ◌++◌ p q
+
+pub inv-mixed : (a b s t : ℕ) →
+    bytes s ≡ inv_mix (bytes a) 0 ++ inv_mix (bytes a) 1 → bytes t ≡ inv_mix (bytes b) 0 ++ inv_mix (bytes b) 1 →
+    pair s t ≡ inv_mix_columns (pair a b)
+unfolding inv_mix_columns
+inv-mixed a b s t p q = ap₂ ◌++◌ p q
+
+-- ---- Reading and writing 8 bytes
+
+pub read : (l : List ℕ) (i x : ℕ) → get_elem? l i ≡ some x → get_or l i 0 ≡ x
+read [] i x is = absurd cc
+read (y ∷ l) zero x is = cc
+read (y ∷ l) (suc i) x is = read l i x is
+
+pub from-here : (l : List ℕ) (i x : ℕ) → get_elem? l i ≡ some x → drop i l ≡ x ∷ drop (i + 1) l
+from-here [] i x is = absurd cc
+from-here (y ∷ l) zero x is = ap (λ z. z ∷ l) cc
+from-here (y ∷ l) (suc i) x is =
+    let at : suc (i + 1) ≡ suc i + 1 = omega in from-here l i x is ∙ ap (λ n. x ∷ drop n (y ∷ l)) at
+
+pub eight-of : (l : List ℕ) (i a b c d e f g h : ℕ) →
+    get_elem? l i ≡ some a → get_elem? l (i + 1) ≡ some b → get_elem? l (i + 2) ≡ some c →
+    get_elem? l (i + 3) ≡ some d → get_elem? l (i + 4) ≡ some e → get_elem? l (i + 5) ≡ some f →
+    get_elem? l (i + 6) ≡ some g → get_elem? l (i + 7) ≡ some h →
+    [ a, b, c, d, e, f, g, h ] ≡ take 8 (drop i l)
+eight-of l i a b c d e f g h pa pb pc pd pe pf pg ph =
+    let step : (n x : ℕ) (rest : List ℕ) → get_elem? l (i + n) ≡ some x → drop (i + (n + 1)) l ≡ rest →
+        drop (i + n) l ≡ x ∷ rest = λ n x rest is next.
+      let at : i + n + 1 ≡ i + (n + 1) = omega in
+        from-here l (i + n) x is ∙ ap (λ m. x ∷ drop m l) at ∙ ap (λ r. x ∷ r) next in
+      sym (ap (take 8)
+        (from-here l i a pa
+        ∙ ap (λ r. a ∷ r)
+            (step 1 b _ pb (step 2 c _ pc (step 3 d _ pd (step 4 e _ pe (step 5 f _ pf (step 6 g _ pg
+              (step 7 h _ ph refl)))))))))
+
+-- An array of 8 bytes is the list of what its places hold.
+pub stored : (w : ℕ) (l : List ℕ) (a b c d e f g h : ℕ) → l ≡ bytes w →
+    get_elem? l 0 ≡ some a → get_elem? l 1 ≡ some b → get_elem? l 2 ≡ some c → get_elem? l 3 ≡ some d →
+    get_elem? l 4 ≡ some e → get_elem? l 5 ≡ some f → get_elem? l 6 ≡ some g → get_elem? l 7 ≡ some h →
+    [ a, b, c, d, e, f, g, h ] ≡ bytes w
+stored w l a b c d e f g h is pa pb pc pd pe pf pg ph =
+    eight-of l 0 a b c d e f g h pa pb pc pd pe pf pg ph ∙ ap (λ m. take 8 (drop 0 m)) is
+
+-- ---- The round keys
+
+pub keyed : (ks : List ℕ) (r a b k l : ℕ) → 2 * r + 1 < length ks → get_or ks (2 * r) 0 ≡ k →
+    get_or ks (2 * r + 1) 0 ≡ l →
+    pair (bit_xor a k) (bit_xor b l) ≡ add_round_key (words ks) r (pair a b)
+unfolding sum
+keyed ks r a b k l below p q =
+    ap₂ ◌++◌ (bytes-xor a k) (bytes-xor b l)
+    ∙ ap (sum (pair a b)) (ap₂ pair (sym p) (sym q) ∙ sym (round_key-is ks r below))
+
+-- ---- One round, and the last one, from the step before it
+
+pub a-round : (ks input : List ℕ) (n i s0 s1 t0 t1 h0 h1 m0 m1 k l : ℕ) → 2 * i + 1 < length ks → i ≡ suc n →
+    pair s0 s1 ≡ rounds (words ks) n input →
+    pair t0 t1 ≡ sub_bytes (pair s0 s1) → pair h0 h1 ≡ shift_rows (pair t0 t1) →
+    pair m0 m1 ≡ mix_columns (pair h0 h1) → get_elem? ks (2 * i) ≡ some k → get_elem? ks (2 * i + 1) ≡ some l →
+    pair (bit_xor m0 k) (bit_xor m1 l) ≡ rounds (words ks) (suc n) input
+unfolding rounds
+a-round ks input n i s0 s1 t0 t1 h0 h1 m0 m1 k l below is s t h m p q =
+    keyed ks i m0 m1 k l below (read ks (2 * i) k p) (read ks (2 * i + 1) l q)
+    ∙ ap (λ r. add_round_key (words ks) r (pair m0 m1)) is
+    ∙ ap (add_round_key (words ks) (suc n))
+        (m ∙ ap mix_columns (h ∙ ap shift_rows (t ∙ ap (map sbox) s)))
+
+pub last-round : (ks input : List ℕ) (n s0 s1 t0 t1 h0 h1 k l : ℕ) → 2 * n + 1 < length ks →
+    pair s0 s1 ≡ rounds (words ks) (n - 1) input →
+    pair t0 t1 ≡ sub_bytes (pair s0 s1) → pair h0 h1 ≡ shift_rows (pair t0 t1) →
+    get_elem? ks (2 * n) ≡ some k → get_elem? ks (2 * n + 1) ≡ some l →
+    pair (bit_xor h0 k) (bit_xor h1 l) ≡ cipher n (words ks) input
+unfolding cipher
+last-round ks input n s0 s1 t0 t1 h0 h1 k l below s t h p q =
+    keyed ks n h0 h1 k l below (read ks (2 * n) k p) (read ks (2 * n + 1) l q)
+    ∙ ap (add_round_key (words ks) n) (h ∙ ap shift_rows (t ∙ ap (map sbox) s))
+
+pub inv-round : (ks input : List ℕ) (nr n i s0 s1 h0 h1 t0 t1 m0 m1 k l : ℕ) → 2 * i + 1 < length ks →
+    i ≡ nr - suc n → pair s0 s1 ≡ inv_rounds nr (words ks) n input →
+    pair h0 h1 ≡ inv_shift_rows (pair s0 s1) → pair t0 t1 ≡ inv_sub_bytes (pair h0 h1) →
+    get_elem? ks (2 * i) ≡ some k → get_elem? ks (2 * i + 1) ≡ some l →
+    pair m0 m1 ≡ inv_mix_columns (pair (bit_xor t0 k) (bit_xor t1 l)) →
+    pair m0 m1 ≡ inv_rounds nr (words ks) (suc n) input
+unfolding inv_rounds
+inv-round ks input nr n i s0 s1 h0 h1 t0 t1 m0 m1 k l below is s h t p q m =
+    m
+    ∙ ap inv_mix_columns
+        (keyed ks i t0 t1 k l below (read ks (2 * i) k p) (read ks (2 * i + 1) l q)
+        ∙ ap (λ r. add_round_key (words ks) r (pair t0 t1)) is
+        ∙ ap (add_round_key (words ks) (nr - suc n)) (t ∙ ap (map inv_sbox) (h ∙ ap inv_shift_rows s)))
+
+pub inv-last-round : (ks input : List ℕ) (nr s0 s1 h0 h1 t0 t1 k l : ℕ) → 1 < length ks →
+    pair s0 s1 ≡ inv_rounds nr (words ks) (nr - 1) input →
+    pair h0 h1 ≡ inv_shift_rows (pair s0 s1) → pair t0 t1 ≡ inv_sub_bytes (pair h0 h1) →
+    get_elem? ks 0 ≡ some k → get_elem? ks 1 ≡ some l →
+    pair (bit_xor t0 k) (bit_xor t1 l) ≡ inv_cipher nr (words ks) input
+unfolding inv_cipher
+inv-last-round ks input nr s0 s1 h0 h1 t0 t1 k l below s h t p q =
+    keyed ks 0 t0 t1 k l below (read ks 0 k p) (read ks 1 l q)
+    ∙ ap (add_round_key (words ks) 0) (t ∙ ap (map inv_sbox) (h ∙ ap inv_shift_rows s))
+
+pub a-block : (l : List ℕ) (a b : ℕ) → length l ≡ 16 →
+    bytes a ≡ take 8 (drop 0 l) → bytes b ≡ take 8 (drop 8 l) → pair a b ≡ l
+a-block l a b long p q =
+    ap₂ ◌++◌ p q
+    ∙ ap (λ r. take 8 l ++ r) (take_of_length-le (drop 8 l) {i = 8} (omega (length-drop 8 l)))
+    ∙ take-append-drop 8 l
+
+-- ---- Only the round keys of the rounds that are there matter
+
+same-rounds : (v w : List (List ℕ)) (n : ℕ) (input : List ℕ) →
+    ((r : ℕ) → r ≤ n → round_key v r ≡ round_key w r) → rounds v n input ≡ rounds w n input
+unfolding rounds
+same-rounds v w zero input same = ap (sum input) (same 0 omega)
+same-rounds v w (suc n) input same =
+    ap₂ (λ s k. sum (mix_columns (shift_rows (sub_bytes s))) k)
+      (same-rounds v w n input (λ r below. same r omega)) (same (suc n) omega)
+
+same-inv_rounds : (v w : List (List ℕ)) (nr n : ℕ) (input : List ℕ) →
+    ((r : ℕ) → r ≤ nr → round_key v r ≡ round_key w r) → inv_rounds nr v n input ≡ inv_rounds nr w n input
+unfolding inv_rounds
+same-inv_rounds v w nr zero input same = ap (sum input) (same nr omega)
+same-inv_rounds v w nr (suc n) input same =
+    ap₂ (λ s k. inv_mix_columns (sum (inv_sub_bytes (inv_shift_rows s)) k)) (same-inv_rounds v w nr n input same)
+      (same (nr - suc n) omega)
+
+pub cipher-keys : (l input : List ℕ) (nr : ℕ) → 2 * (nr + 1) ≤ length l →
+    cipher nr (words l) input ≡ cipher nr (words (take (2 * (nr + 1)) l)) input
+unfolding cipher
+cipher-keys l input nr fits =
+    ap₂ (λ s k. sum (shift_rows (sub_bytes s)) k)
+      (same-rounds _ _ (nr - 1) input (λ r below. same-keys l nr r fits omega)) (same-keys l nr nr fits omega)
+
+pub inv_cipher-keys : (l input : List ℕ) (nr : ℕ) → 2 * (nr + 1) ≤ length l →
+    inv_cipher nr (words l) input ≡ inv_cipher nr (words (take (2 * (nr + 1)) l)) input
+unfolding inv_cipher
+inv_cipher-keys l input nr fits =
+    ap₂ (λ s k. sum (inv_sub_bytes (inv_shift_rows s)) k)
+      (same-inv_rounds _ _ nr (nr - 1) input (λ r below. same-keys l nr r fits below)) (same-keys l nr 0 fits omega)

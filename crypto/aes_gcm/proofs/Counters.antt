@@ -1,0 +1,207 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- GCTR against the counter mode of SP 800-38A: they agree as long as the last 32 bits of the counter don't wrap around.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌, ℕ
+from Rattle.aes_core.specs.Fips use sum
+from Rattle.aes_ctr.specs.Nist use counter, ctr
+from Rattle.aes_gcm.crate.proofs.Numbers use
+    Small, again, apart, below, joined, small-back, small-both, small-front, small-zeros
+from Rattle.aes_gcm.specs.Internal use Stream, after
+from Rattle.aes_gcm.specs.Nist use gctr, gctr_blocks, inc32
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.ghash.specs.Nist use blocks
+from native.List use
+    drop, drop-append_of_le, drop-drop, drop_left, drop_of_length-le, length, length-append, length-drop,
+    length-take_of_le, replicate, take, take-append-drop, take-append_of_le, take_left, take_of_length-le
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+use Rattle.aes_ctr.specs.Nist as ctr
+
+-- ---- Counter blocks
+
+word-again : (k : ℕ) → k < 2 ^ 32 → of_big_endian (big_endian 4 k) ≡ k
+word-again k small = omega small
+
+after-next : (CB : List ℕ) (j : ℕ) → length CB ≡ 16 → inc32 (after CB j) ≡ after CB (suc j)
+after-next CB j size =
+    let front : List ℕ = take 12 CB in
+    let word : List ℕ = big_endian 4 ((of_big_endian (drop 12 CB) + j) % 2 ^ 32) in
+    let twelve : length front ≡ 12 = length-take_of_le 12 CB (omega size) in
+    let before : take 12 (front ++ word) ≡ front =
+      ap (λ n. take n (front ++ word)) (sym twelve) ∙ take_left front word in
+    let behind : drop 12 (front ++ word) ≡ word =
+      ap (λ n. drop n (front ++ word)) (sym twelve) ∙ drop_left front word in
+      ap₂ (λ f w. f ++ big_endian 4 ((of_big_endian w + 1) % 2 ^ 32)) before behind
+      ∙ ap (λ n. front ++ big_endian 4 n) (ap (λ n. (n + 1) % 2 ^ 32) (word-again _ omega) ∙ omega)
+
+after-none : (CB : List ℕ) → big_endian 4 (of_big_endian (drop 12 CB)) ≡ drop 12 CB →
+    of_big_endian (drop 12 CB) < 2 ^ 32 → CB ≡ after CB 0
+after-none CB word small =
+    sym (take-append-drop 12 CB)
+    ∙ ap (λ w. take 12 CB ++ w) (sym word ∙ ap (big_endian 4) (omega small))
+
+-- All 128 bits count up as the last 32 do, if those don't wrap around.
+counter-is : (CB : List ℕ) (j : ℕ) → length CB ≡ 16 → Small CB → of_big_endian (drop 12 CB) + j < 2 ^ 32 →
+    counter CB j ≡ after CB j
+counter-is CB j size small fits =
+    let front : List ℕ = take 12 CB in
+    let high : ℕ = of_big_endian front in
+    let low : ℕ = of_big_endian (drop 12 CB) in
+    let twelve : length front ≡ 12 = length-take_of_le 12 CB (omega size) in
+    let four : length (drop 12 CB) ≡ 4 = omega (length-drop 12 CB, size) in
+    let whole : of_big_endian CB ≡ high * 2 ^ 32 + low =
+      ap of_big_endian (sym (take-append-drop 12 CB))
+      ∙ joined front (drop 12 CB)
+      ∙ ap (λ n. high * 256 ^ n + low) four in
+    let most : of_big_endian CB < 2 ^ 128 = subst (λ n. of_big_endian CB < 256 ^ n) size (below CB small) in
+    let front-again : big_endian 12 high ≡ front =
+      ap (λ n. big_endian n high) (sym twelve) ∙ again front (small-front 12 CB small) in
+      ap (big_endian 16) {y = high * 2 ^ 32 + (low + j)} (omega (whole, most, fits))
+      ∙ apart 12 high (low + j) fits
+      ∙ ap₂ (λ f w. f ++ big_endian 4 w) front-again (omega fits)
+
+-- ---- Blocks
+
+split : (C : List ℕ → List ℕ) (CB A B : List ℕ) (j m n : ℕ) → length CB ≡ 16 → length A ≡ 16 * m →
+    gctr_blocks C (after CB j) (m + n) (A ++ B)
+      ≡ gctr_blocks C (after CB j) m A ++ gctr_blocks C (after CB (j + m)) n B
+unfolding gctr_blocks
+split C CB [] B j zero n size whole =
+    let here : j ≡ j + 0 = omega in
+    let all : 0 + n ≡ n = omega in ap₂ (λ i k. gctr_blocks C (after CB i) k B) here all
+split C CB (a ∷ A) B j zero n size whole = absurd (omega whole)
+split C CB A B j (suc m) n size whole =
+    let one : 16 ≤ length A = omega whole in
+    let left : length (drop 16 A) ≡ 16 * m = omega (length-drop 16 A, whole) in
+    let first : List ℕ = sum (take 16 A) (C (after CB j)) in
+    let there : suc j + m ≡ j + suc m = omega in
+      ap (λ k. gctr_blocks C (after CB j) k (A ++ B)) {x = suc m + n} {y = suc (m + n)} omega
+      ∙ ap₂ (λ x y. sum x (C (after CB j)) ++ y) (take-append_of_le 16 A B one)
+          (ap₂ (λ b x. gctr_blocks C b (m + n) x) (after-next CB j size) (drop-append_of_le 16 A B one)
+          ∙ split C CB (drop 16 A) B (suc j) m n size left
+          ∙ ap₂ (λ b i. gctr_blocks C b m (drop 16 A) ++ gctr_blocks C (after CB i) n B)
+              (sym (after-next CB j size)) there)
+      ∙ sym (append_assoc first _ _)
+
+agree : (C : List ℕ → List ℕ) (CB X : List ℕ) (j n : ℕ) → length CB ≡ 16 → Small CB →
+    of_big_endian (drop 12 CB) + j + n ≤ 2 ^ 32 → ctr.blocks C CB n j X ≡ gctr_blocks C (after CB j) n X
+unfolding ctr.blocks gctr_blocks
+agree C CB X j zero size small fits = refl
+agree C CB X j (suc n) size small fits =
+    ap₂ (λ b r. sum (take 16 X) (C b) ++ r) (counter-is CB j size small (omega fits))
+      (agree C CB (drop 16 X) (suc j) n size small (omega fits)
+      ∙ ap (λ b. gctr_blocks C b n (drop 16 X)) (sym (after-next CB j size)))
+
+-- ---- The two calls of `gctr`
+
+-- The text is cut where the last 32 bits wrap around, if it is that long. Then they are 0.
+pub wrapped : (C : List ℕ → List ℕ) (CB old : List ℕ) (cut : ℕ) → length CB ≡ 16 → Small CB →
+    big_endian 4 (of_big_endian (drop 12 CB)) ≡ drop 12 CB → of_big_endian (drop 12 CB) < 2 ^ 32 →
+    length old ≤ 2 ^ 36 →
+    ((cut ≡ length old) × (length old < 16 * (2 ^ 32 - of_big_endian (drop 12 CB))))
+      ⊎ ((cut ≡ 16 * (2 ^ 32 - of_big_endian (drop 12 CB))) × (cut ≤ length old)) →
+    ctr.ctr C CB (take cut old) ++ ctr.ctr C (take 12 CB ++ replicate 4 0) (drop cut old) ≡ gctr C CB old
+unfolding ctr.blocks replicate
+wrapped C CB old cut size small word under most (inl (all, fits)) =
+    let count : of_big_endian (drop 12 CB) + 0 + blocks old ≤ 2 ^ 32 = omega (fits, under) in
+      ap₂ (λ a b. ctr.ctr C CB a ++ ctr.ctr C (take 12 CB ++ replicate 4 0) b)
+        (take_of_length-le old {i = cut} (omega all)) (drop_of_length-le old {i = cut} (omega all))
+      ∙ append-nil (ctr.ctr C CB old)
+      ∙ agree C CB old 0 (blocks old) size small count
+      ∙ ap (λ b. gctr_blocks C b (blocks old) old) (sym (after-none CB word under))
+wrapped C CB old cut size small word under most (inr (is, enough)) =
+    let m : ℕ = 2 ^ 32 - of_big_endian (drop 12 CB) in
+    let A : List ℕ = take cut old in
+    let B : List ℕ = drop cut old in
+    let front : List ℕ = take 12 CB in
+    let zero_word : List ℕ = replicate 4 0 in
+    let next : List ℕ = front ++ zero_word in
+    let twelve : length front ≡ 12 = length-take_of_le 12 CB (omega size) in
+    let behind : drop 12 next ≡ zero_word = ap (λ n. drop n next) (sym twelve) ∙ drop_left front zero_word in
+    let whole : length A ≡ 16 * m = length-take_of_le cut old enough ∙ is in
+    let left : length B ≡ length old - cut = length-drop cut old in
+    let none : of_big_endian (drop 12 next) ≡ 0 = ap of_big_endian behind in
+    let count : m + blocks B ≡ blocks old = omega (left, is, enough) in
+    let next-size : length next ≡ 16 = omega (length-append front zero_word, twelve) in
+    let start : next ≡ after CB (0 + m) = ap (λ n. front ++ big_endian 4 n) {x = 0} (omega under) in
+      ap₂ (λ a b. a ++ b)
+        (ap (λ n. ctr.blocks C CB n 0 A) {y = m} (omega whole)
+        ∙ agree C CB A 0 m size small (omega under))
+        (agree C next B 0 (blocks B) next-size (small-both front zero_word (small-front 12 CB small) (small-zeros 4))
+          (omega (none, left, most))
+        ∙ ap (λ b. gctr_blocks C b (blocks B) B)
+            (sym (after-none next (ap (big_endian 4) none ∙ sym behind) (omega none)) ∙ start))
+      ∙ sym (split C CB A B 0 m (blocks B) size whole)
+      ∙ ap₂ (λ b n. gctr_blocks C b n (A ++ B)) (sym (after-none CB word under)) count
+      ∙ ap (λ x. gctr_blocks C CB (blocks old) x) (take-append-drop cut old)
+
+-- ---- The 16 blocks that are encrypted first
+
+-- Counter block 0 is the first one itself.
+pub itself : (CB : List ℕ) → length CB ≡ 16 → Small CB → after CB 0 ≡ CB
+itself CB size small =
+    let word : List ℕ = drop 12 CB in
+    let four : length word ≡ 4 = omega (length-drop 12 CB, size) in
+    let small_word : Small word = small-back 12 CB small in
+      sym
+        (after-none CB (ap (λ n. big_endian n (of_big_endian word)) (sym four) ∙ again word small_word)
+          (subst (λ n. of_big_endian word < 256 ^ n) four (below word small_word)))
+
+sum-after : (X a b : List ℕ) → sum X (a ++ b) ≡ sum (take (length a) X) a ++ sum (drop (length a) X) b
+unfolding sum
+sum-after X [] b = refl
+sum-after [] (y ∷ a) b = refl
+sum-after (x ∷ X) (y ∷ a) b = ap (λ r. bit_xor x y ∷ r) (sum-after X a b)
+
+-- The first 16 bytes of S, and then the others
+by-block : (X S : List ℕ) → 16 ≤ length S → sum X S ≡ sum (take 16 X) (take 16 S) ++ sum (drop 16 X) (drop 16 S)
+by-block X S enough =
+    ap (sum X) (sym (take-append-drop 16 S))
+    ∙ sum-after X (take 16 S) (drop 16 S)
+    ∙ ap (λ m. sum (take m X) (take 16 S) ++ sum (drop m X) (drop 16 S)) (length-take_of_le 16 S enough)
+
+-- m of them, from number j on, make GCTR of a text of up to m blocks.
+used : {C : List ℕ → List ℕ} {CB first : List ℕ} (X : List ℕ) (j m : ℕ) → Stream C CB first → length CB ≡ 16 →
+    length first ≡ 256 → j + m ≤ 16 → length X ≤ 16 * m →
+    gctr_blocks C (after CB j) m X ≡ sum X (drop (16 * j) first)
+unfolding gctr_blocks sum
+used [] j zero stream size all inside fits = refl
+used (x ∷ X) j zero stream size all inside fits = absurd (omega fits)
+used {C} {CB} {first} X j (suc m) stream size all inside fits =
+    ap₂ (λ c r. sum (take 16 X) c ++ r) (sym (stream.each j (omega inside)))
+      (ap (λ b. gctr_blocks C b m (drop 16 X)) (after-next CB j size)
+      ∙ used (drop 16 X) (suc j) m stream size all (omega inside) (omega (length-drop 16 X, fits))
+      ∙ ap (sum (drop 16 X)) (ap (λ n. drop n first) {y = 16 * j + 16} omega ∙ sym (drop-drop 16 (16 * j) first)))
+    ∙ sym (by-block X (drop (16 * j) first) (omega (length-drop (16 * j) first, all, inside)))
+
+-- The text takes blocks 1 to 15, and GCTR goes on from block 16.
+pub text-is : {C : List ℕ → List ℕ} {CB first : List ℕ} (old : List ℕ) (cut : ℕ) → Stream C CB first →
+    length CB ≡ 16 → length first ≡ 256 →
+    ((cut ≡ length old) × (length old < 240)) ⊎ ((cut ≡ 240) × (240 ≤ length old)) →
+    sum (take cut old) (drop 16 first) ++ gctr C (after CB 16) (drop cut old) ≡ gctr C (inc32 CB) old
+unfolding gctr_blocks
+text-is {C} {CB} {first} old cut stream size all (inl (whole, short)) =
+    ap₂ (λ a b. sum a (drop 16 first) ++ gctr C (after CB 16) b) (take_of_length-le old {i = cut} (omega whole))
+      (drop_of_length-le old {i = cut} (omega whole))
+    ∙ append-nil (sum old (drop 16 first))
+    ∙ sym (used old 1 (blocks old) stream size all (omega short) omega)
+text-is {C} {CB} {first} old cut stream size all (inr (is, long)) =
+    let A : List ℕ = take cut old in
+    let B : List ℕ = drop cut old in
+    let full : length A ≡ 16 * 15 = length-take_of_le cut old (omega (is, long)) ∙ is in
+    let count : 15 + blocks B ≡ blocks old = omega (length-drop cut old, is, long) in
+      ap (λ a. a ++ gctr C (after CB 16) B) (sym (used A 1 15 stream size all omega (omega full)))
+      ∙ sym (split C CB A B 1 15 (blocks B) size full)
+      ∙ ap₂ (gctr_blocks C (inc32 CB)) count (take-append-drop cut old)
+
+-- The tag takes block 0.
+pub mask-is : {C : List ℕ → List ℕ} {CB first : List ℕ} (S : List ℕ) → Stream C CB first → length first ≡ 256 →
+    length S ≡ 16 → sum S first ≡ gctr C CB S
+unfolding gctr_blocks sum
+mask-is {C} {CB} {first} S stream all size =
+    by-block S first (omega all)
+    ∙ ap₂ (λ c r. sum (take 16 S) c ++ sum r (drop 16 first)) stream.mask (drop_of_length-le S {i = 16} (omega size))
+    ∙ ap (λ n. gctr_blocks C CB n S) {x = 1} (omega size)

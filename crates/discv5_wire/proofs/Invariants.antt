@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.discv5_wire.crate.given use keys-derive-given, packet-mask_key-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌-◌, ◌≡◌, ◌≤◌, ◌<◌
+
+abbrev pub keys-derive {𝓁} : keys-derive-given {𝓁, _}
+keys-derive = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 16 - now.i; }
+
+abbrev pub packet-mask_key {𝓁} : packet-mask_key-given {𝓁, _}
+packet-mask_key = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 16 - now.i; }

@@ -1,0 +1,317 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves. `Blocks` has the lemmas that they cite.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Blocks
+pub mod Vectors
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.hkdf_sha2.crate.needs use
+    output-put-returns-goal,
+    hkdf_sha224-HKDF_SHA224_Extract-returns-goal,
+    hkdf_sha224-HKDF_SHA224_Expand-cast-i-goal,
+    hkdf_sha224-HKDF_SHA224_Expand-loop-done-init-goal,
+    hkdf_sha224-HKDF_SHA224_Expand-loop-done-preserved-goal,
+    hkdf_sha224-HKDF_SHA224_Expand-loop-done-smaller-goal,
+    hkdf_sha224-HKDF_SHA224_Expand-returns-clause-done-goal,
+    hkdf_sha256-HKDF_SHA256_Extract-returns-goal,
+    hkdf_sha256-HKDF_SHA256_Expand-cast-i-goal,
+    hkdf_sha256-HKDF_SHA256_Expand-loop-done-init-goal,
+    hkdf_sha256-HKDF_SHA256_Expand-loop-done-preserved-goal,
+    hkdf_sha256-HKDF_SHA256_Expand-loop-done-smaller-goal,
+    hkdf_sha256-HKDF_SHA256_Expand-returns-clause-done-goal,
+    hkdf_sha384-HKDF_SHA384_Extract-returns-goal,
+    hkdf_sha384-HKDF_SHA384_Expand-cast-i-goal,
+    hkdf_sha384-HKDF_SHA384_Expand-loop-done-init-goal,
+    hkdf_sha384-HKDF_SHA384_Expand-loop-done-preserved-goal,
+    hkdf_sha384-HKDF_SHA384_Expand-loop-done-smaller-goal,
+    hkdf_sha384-HKDF_SHA384_Expand-returns-clause-done-goal,
+    hkdf_sha512-HKDF_SHA512_Extract-returns-goal,
+    hkdf_sha512-HKDF_SHA512_Expand-cast-i-goal,
+    hkdf_sha512-HKDF_SHA512_Expand-loop-done-init-goal,
+    hkdf_sha512-HKDF_SHA512_Expand-loop-done-preserved-goal,
+    hkdf_sha512-HKDF_SHA512_Expand-loop-done-smaller-goal,
+    hkdf_sha512-HKDF_SHA512_Expand-returns-clause-done-goal
+from Rattle.hkdf_sha2.crate.proofs.Blocks use finished, next, put-is, salted, start, t-next, t-none
+from Rattle.hkdf_sha2.specs.Rfc use expand, t
+from Rattle.hmac_sha2.specs use Keyed256, Keyed512, hmac, key0
+from Rattle.sha256.specs use iv224, iv256, sha224, sha256
+from Rattle.sha512.specs use iv384, iv512, sha384, sha512
+from native.List use drop, length, take
+from std.List use List, [], append-nil, append_assoc, ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub output-put-returns {𝓁} : output-put-returns-goal {𝓁}
+output-put-returns known =
+    let fits : known.if-len-room.n ≤ length known.args.block.now = elim known.if-len-room.branch [
+        | inl way ↦ omega (way.n-is, way.len-n.ensures.value)
+        | inr way ↦ omega (way.n-is, way.if-len-room.is, known.len-2.ensures.value)
+      ] in
+      put-is known.args.okm.old known.args.block.now known.args.okm.new known.args.done known.if-len-room.n
+        known.requires fits
+        (known.end-okm ∙ known.split_at_mut.ensures.writes_back
+        ∙ ap (λ front. front ++ known.split_at_mut.result.1.new)
+            (known.end-value-2.0 ∙ known.split_at_mut.ensures.front)
+        ∙ ap (λ rest. take known.args.done known.args.okm.old ++ rest)
+            (known.end-value-2.1.0 ∙ known.split_at_mut-2.ensures.writes_back
+            ∙ ap (λ front. front ++ known.split_at_mut-2.result.1.new)
+                (known.end-value.0 ∙ known.copy_from_slice.ensures.value ∙ known.split_at.ensures.front)
+            ∙ ap (λ rest. take known.if-len-room.n known.args.block.now ++ rest)
+                (known.end-value.1.0 ∙ known.split_at_mut-2.ensures.rest
+                ∙ ap (drop known.if-len-room.n) known.split_at_mut.ensures.rest)))
+
+-- ---- SHA-224
+
+pub hkdf_sha224-HKDF_SHA224_Extract-returns {𝓁} : hkdf_sha224-HKDF_SHA224_Extract-returns-goal {𝓁}
+hkdf_sha224-HKDF_SHA224_Extract-returns known =
+    known.HMAC_SHA224.ensures.value ∙ salted sha224 64 28 known.args.salt.now known.args.ikm.now omega
+
+pub hkdf_sha224-HKDF_SHA224_Expand-cast-i {𝓁} : hkdf_sha224-HKDF_SHA224_Expand-cast-i-goal {𝓁}
+hkdf_sha224-HKDF_SHA224_Expand-cast-i known =
+    omega (known.i.is, known.loop-done.invariant.count, known.loop-done.okm-keeps_length, known.loop-done-test.is,
+      known.len-2.ensures.value, known.len.ensures.value, known.if-len.is)
+
+pub hkdf_sha224-HKDF_SHA224_Expand-loop-done-init {𝓁} : hkdf_sha224-HKDF_SHA224_Expand-loop-done-init-goal {𝓁}
+hkdf_sha224-HKDF_SHA224_Expand-loop-done-init known =
+    start (hmac sha224 64) 28 known.args.prk.now known.args.info.now _ known.args.okm.old omega
+
+pub hkdf_sha224-HKDF_SHA224_Expand-loop-done-preserved {𝓁} : hkdf_sha224-HKDF_SHA224_Expand-loop-done-preserved-goal {𝓁}
+hkdf_sha224-HKDF_SHA224_Expand-loop-done-preserved known =
+    let prk : List ℕ = known.args.prk.now in
+    let info : List ℕ = known.args.info.now in
+    let last : List ℕ = t (hmac sha224 64) prk info known.loop-done.i in
+    let k0 : List ℕ = key0 sha224 64 prk in
+    let chained : Keyed256 iv224 k0 last known.if-i-gt0.hmac.md_ctx known.if-i-gt0.hmac.i_ctx known.if-i-gt0.hmac.o_ctx =
+      elim known.if-i-gt0.branch [
+        | inl way ↦
+          rw way.hmac-is
+            (subst (λ m. Keyed256 iv224 k0 m way.borrow-HMAC_SHA256_Update.new.md_ctx
+                way.borrow-HMAC_SHA256_Update.new.i_ctx way.borrow-HMAC_SHA256_Update.new.o_ctx)
+              (known.loop-done.invariant.last way.if-i-gt0.is)
+              (way.HMAC_SHA256_Update.ensures.value iv224 k0 [] known.HMAC_SHA224_Init-start.ensures.value))
+        | inr way ↦
+          rw way.hmac-is
+            (subst (λ m. Keyed256 iv224 k0 m known.HMAC_SHA224_Init-start.result.md_ctx
+                known.HMAC_SHA224_Init-start.result.i_ctx known.HMAC_SHA224_Init-start.result.o_ctx)
+              (t-none (hmac sha224 64) prk info known.loop-done.i way.if-i-gt0.is)
+              known.HMAC_SHA224_Init-start.ensures.value)
+      ] in
+    let block : known.HMAC_SHA224_Final-prev.result ≡ t (hmac sha224 64) prk info (suc known.loop-done.i) =
+      known.HMAC_SHA224_Final-prev.ensures.value k0 _
+        (known.HMAC_SHA256_Update-3.ensures.value iv224 k0 _
+          (known.HMAC_SHA256_Update-2.ensures.value iv224 k0 last chained))
+      ∙ t-next (hmac sha224 64) prk info known.loop-done.i known.i.result known.i.is in
+    let at : known.i.result ≡ suc known.loop-done.i = omega known.i.is in
+      rw at (next (hmac sha224 64) 28 prk info known.loop-done.i known.loop-done.done known.put-done.result
+        known.loop-done.prev known.loop-done.okm known.HMAC_SHA224_Final-prev.result known.borrow-put.new
+        known.loop-done.invariant (omega (known.loop-done-test.is, known.len-2.ensures.value)) block
+        known.HMAC_SHA224_Final-prev.range-length known.put-done.ensures.size known.put-done.ensures.length
+        known.put-done.ensures.value)
+
+pub hkdf_sha224-HKDF_SHA224_Expand-loop-done-smaller {𝓁} : hkdf_sha224-HKDF_SHA224_Expand-loop-done-smaller-goal {𝓁}
+hkdf_sha224-HKDF_SHA224_Expand-loop-done-smaller known =
+    omega (known.put-done.ensures.size, known.put-done.ensures.length, known.HMAC_SHA224_Final-prev.range-length,
+      known.loop-done-test.is, known.len-2.ensures.value)
+
+pub hkdf_sha224-HKDF_SHA224_Expand-returns-clause-done {𝓁} : hkdf_sha224-HKDF_SHA224_Expand-returns-clause-done-goal {𝓁}
+hkdf_sha224-HKDF_SHA224_Expand-returns-clause-done known fits =
+    (refl,
+      known.end-okm
+      ∙ finished (hmac sha224 64) 28 known.args.prk.now known.args.info.now known.loop-done.i known.loop-done.done
+          known.loop-done.prev known.loop-done.okm known.loop-done.invariant
+          (omega (known.loop-done-test.is, known.len-2.ensures.value))
+      ∙ ap (expand (hmac sha224 64) 28 known.args.prk.now known.args.info.now) known.loop-done.okm-keeps_length)
+
+-- ---- SHA-256
+
+pub hkdf_sha256-HKDF_SHA256_Extract-returns {𝓁} : hkdf_sha256-HKDF_SHA256_Extract-returns-goal {𝓁}
+hkdf_sha256-HKDF_SHA256_Extract-returns known =
+    known.HMAC_SHA256.ensures.value ∙ salted sha256 64 32 known.args.salt.now known.args.ikm.now omega
+
+pub hkdf_sha256-HKDF_SHA256_Expand-cast-i {𝓁} : hkdf_sha256-HKDF_SHA256_Expand-cast-i-goal {𝓁}
+hkdf_sha256-HKDF_SHA256_Expand-cast-i known =
+    omega (known.i.is, known.loop-done.invariant.count, known.loop-done.okm-keeps_length, known.loop-done-test.is,
+      known.len-2.ensures.value, known.len.ensures.value, known.if-len.is)
+
+pub hkdf_sha256-HKDF_SHA256_Expand-loop-done-init {𝓁} : hkdf_sha256-HKDF_SHA256_Expand-loop-done-init-goal {𝓁}
+hkdf_sha256-HKDF_SHA256_Expand-loop-done-init known =
+    start (hmac sha256 64) 32 known.args.prk.now known.args.info.now _ known.args.okm.old omega
+
+pub hkdf_sha256-HKDF_SHA256_Expand-loop-done-preserved {𝓁} : hkdf_sha256-HKDF_SHA256_Expand-loop-done-preserved-goal {𝓁}
+hkdf_sha256-HKDF_SHA256_Expand-loop-done-preserved known =
+    let prk : List ℕ = known.args.prk.now in
+    let info : List ℕ = known.args.info.now in
+    let last : List ℕ = t (hmac sha256 64) prk info known.loop-done.i in
+    let k0 : List ℕ = key0 sha256 64 prk in
+    let chained : Keyed256 iv256 k0 last known.if-i-gt0.hmac.md_ctx known.if-i-gt0.hmac.i_ctx known.if-i-gt0.hmac.o_ctx =
+      elim known.if-i-gt0.branch [
+        | inl way ↦
+          rw way.hmac-is
+            (subst (λ m. Keyed256 iv256 k0 m way.borrow-HMAC_SHA256_Update.new.md_ctx
+                way.borrow-HMAC_SHA256_Update.new.i_ctx way.borrow-HMAC_SHA256_Update.new.o_ctx)
+              (known.loop-done.invariant.last way.if-i-gt0.is)
+              (way.HMAC_SHA256_Update.ensures.value iv256 k0 [] known.HMAC_SHA256_Init-start.ensures.value))
+        | inr way ↦
+          rw way.hmac-is
+            (subst (λ m. Keyed256 iv256 k0 m known.HMAC_SHA256_Init-start.result.md_ctx
+                known.HMAC_SHA256_Init-start.result.i_ctx known.HMAC_SHA256_Init-start.result.o_ctx)
+              (t-none (hmac sha256 64) prk info known.loop-done.i way.if-i-gt0.is)
+              known.HMAC_SHA256_Init-start.ensures.value)
+      ] in
+    let block : known.HMAC_SHA256_Final-prev.result ≡ t (hmac sha256 64) prk info (suc known.loop-done.i) =
+      known.HMAC_SHA256_Final-prev.ensures.value k0 _
+        (known.HMAC_SHA256_Update-3.ensures.value iv256 k0 _
+          (known.HMAC_SHA256_Update-2.ensures.value iv256 k0 last chained))
+      ∙ t-next (hmac sha256 64) prk info known.loop-done.i known.i.result known.i.is in
+    let at : known.i.result ≡ suc known.loop-done.i = omega known.i.is in
+      rw at (next (hmac sha256 64) 32 prk info known.loop-done.i known.loop-done.done known.put-done.result
+        known.loop-done.prev known.loop-done.okm known.HMAC_SHA256_Final-prev.result known.borrow-put.new
+        known.loop-done.invariant (omega (known.loop-done-test.is, known.len-2.ensures.value)) block
+        known.HMAC_SHA256_Final-prev.range-length known.put-done.ensures.size known.put-done.ensures.length
+        known.put-done.ensures.value)
+
+pub hkdf_sha256-HKDF_SHA256_Expand-loop-done-smaller {𝓁} : hkdf_sha256-HKDF_SHA256_Expand-loop-done-smaller-goal {𝓁}
+hkdf_sha256-HKDF_SHA256_Expand-loop-done-smaller known =
+    omega (known.put-done.ensures.size, known.put-done.ensures.length, known.HMAC_SHA256_Final-prev.range-length,
+      known.loop-done-test.is, known.len-2.ensures.value)
+
+pub hkdf_sha256-HKDF_SHA256_Expand-returns-clause-done {𝓁} : hkdf_sha256-HKDF_SHA256_Expand-returns-clause-done-goal {𝓁}
+hkdf_sha256-HKDF_SHA256_Expand-returns-clause-done known fits =
+    (refl,
+      known.end-okm
+      ∙ finished (hmac sha256 64) 32 known.args.prk.now known.args.info.now known.loop-done.i known.loop-done.done
+          known.loop-done.prev known.loop-done.okm known.loop-done.invariant
+          (omega (known.loop-done-test.is, known.len-2.ensures.value))
+      ∙ ap (expand (hmac sha256 64) 32 known.args.prk.now known.args.info.now) known.loop-done.okm-keeps_length)
+
+-- ---- SHA-384
+
+pub hkdf_sha384-HKDF_SHA384_Extract-returns {𝓁} : hkdf_sha384-HKDF_SHA384_Extract-returns-goal {𝓁}
+hkdf_sha384-HKDF_SHA384_Extract-returns known =
+    known.HMAC_SHA384.ensures.value ∙ salted sha384 128 48 known.args.salt.now known.args.ikm.now omega
+
+pub hkdf_sha384-HKDF_SHA384_Expand-cast-i {𝓁} : hkdf_sha384-HKDF_SHA384_Expand-cast-i-goal {𝓁}
+hkdf_sha384-HKDF_SHA384_Expand-cast-i known =
+    omega (known.i.is, known.loop-done.invariant.count, known.loop-done.okm-keeps_length, known.loop-done-test.is,
+      known.len-2.ensures.value, known.len.ensures.value, known.if-len.is)
+
+pub hkdf_sha384-HKDF_SHA384_Expand-loop-done-init {𝓁} : hkdf_sha384-HKDF_SHA384_Expand-loop-done-init-goal {𝓁}
+hkdf_sha384-HKDF_SHA384_Expand-loop-done-init known =
+    start (hmac sha384 128) 48 known.args.prk.now known.args.info.now _ known.args.okm.old omega
+
+pub hkdf_sha384-HKDF_SHA384_Expand-loop-done-preserved {𝓁} : hkdf_sha384-HKDF_SHA384_Expand-loop-done-preserved-goal {𝓁}
+hkdf_sha384-HKDF_SHA384_Expand-loop-done-preserved known =
+    let prk : List ℕ = known.args.prk.now in
+    let info : List ℕ = known.args.info.now in
+    let last : List ℕ = t (hmac sha384 128) prk info known.loop-done.i in
+    let k0 : List ℕ = key0 sha384 128 prk in
+    let chained : Keyed512 iv384 k0 last known.if-i-gt0.hmac.md_ctx known.if-i-gt0.hmac.i_ctx known.if-i-gt0.hmac.o_ctx =
+      elim known.if-i-gt0.branch [
+        | inl way ↦
+          rw way.hmac-is
+            (subst (λ m. Keyed512 iv384 k0 m way.borrow-HMAC_SHA512_Update.new.md_ctx
+                way.borrow-HMAC_SHA512_Update.new.i_ctx way.borrow-HMAC_SHA512_Update.new.o_ctx)
+              (known.loop-done.invariant.last way.if-i-gt0.is)
+              (way.HMAC_SHA512_Update.ensures.value iv384 k0 [] known.HMAC_SHA384_Init-start.ensures.value))
+        | inr way ↦
+          rw way.hmac-is
+            (subst (λ m. Keyed512 iv384 k0 m known.HMAC_SHA384_Init-start.result.md_ctx
+                known.HMAC_SHA384_Init-start.result.i_ctx known.HMAC_SHA384_Init-start.result.o_ctx)
+              (t-none (hmac sha384 128) prk info known.loop-done.i way.if-i-gt0.is)
+              known.HMAC_SHA384_Init-start.ensures.value)
+      ] in
+    let block : known.HMAC_SHA384_Final-prev.result ≡ t (hmac sha384 128) prk info (suc known.loop-done.i) =
+      known.HMAC_SHA384_Final-prev.ensures.value k0 _
+        (known.HMAC_SHA512_Update-3.ensures.value iv384 k0 _
+          (known.HMAC_SHA512_Update-2.ensures.value iv384 k0 last chained))
+      ∙ t-next (hmac sha384 128) prk info known.loop-done.i known.i.result known.i.is in
+    let at : known.i.result ≡ suc known.loop-done.i = omega known.i.is in
+      rw at (next (hmac sha384 128) 48 prk info known.loop-done.i known.loop-done.done known.put-done.result
+        known.loop-done.prev known.loop-done.okm known.HMAC_SHA384_Final-prev.result known.borrow-put.new
+        known.loop-done.invariant (omega (known.loop-done-test.is, known.len-2.ensures.value)) block
+        known.HMAC_SHA384_Final-prev.range-length known.put-done.ensures.size known.put-done.ensures.length
+        known.put-done.ensures.value)
+
+pub hkdf_sha384-HKDF_SHA384_Expand-loop-done-smaller {𝓁} : hkdf_sha384-HKDF_SHA384_Expand-loop-done-smaller-goal {𝓁}
+hkdf_sha384-HKDF_SHA384_Expand-loop-done-smaller known =
+    omega (known.put-done.ensures.size, known.put-done.ensures.length, known.HMAC_SHA384_Final-prev.range-length,
+      known.loop-done-test.is, known.len-2.ensures.value)
+
+pub hkdf_sha384-HKDF_SHA384_Expand-returns-clause-done {𝓁} : hkdf_sha384-HKDF_SHA384_Expand-returns-clause-done-goal {𝓁}
+hkdf_sha384-HKDF_SHA384_Expand-returns-clause-done known fits =
+    (refl,
+      known.end-okm
+      ∙ finished (hmac sha384 128) 48 known.args.prk.now known.args.info.now known.loop-done.i known.loop-done.done
+          known.loop-done.prev known.loop-done.okm known.loop-done.invariant
+          (omega (known.loop-done-test.is, known.len-2.ensures.value))
+      ∙ ap (expand (hmac sha384 128) 48 known.args.prk.now known.args.info.now) known.loop-done.okm-keeps_length)
+
+-- ---- SHA-512
+
+pub hkdf_sha512-HKDF_SHA512_Extract-returns {𝓁} : hkdf_sha512-HKDF_SHA512_Extract-returns-goal {𝓁}
+hkdf_sha512-HKDF_SHA512_Extract-returns known =
+    known.HMAC_SHA512.ensures.value ∙ salted sha512 128 64 known.args.salt.now known.args.ikm.now omega
+
+pub hkdf_sha512-HKDF_SHA512_Expand-cast-i {𝓁} : hkdf_sha512-HKDF_SHA512_Expand-cast-i-goal {𝓁}
+hkdf_sha512-HKDF_SHA512_Expand-cast-i known =
+    omega (known.i.is, known.loop-done.invariant.count, known.loop-done.okm-keeps_length, known.loop-done-test.is,
+      known.len-2.ensures.value, known.len.ensures.value, known.if-len.is)
+
+pub hkdf_sha512-HKDF_SHA512_Expand-loop-done-init {𝓁} : hkdf_sha512-HKDF_SHA512_Expand-loop-done-init-goal {𝓁}
+hkdf_sha512-HKDF_SHA512_Expand-loop-done-init known =
+    start (hmac sha512 128) 64 known.args.prk.now known.args.info.now _ known.args.okm.old omega
+
+pub hkdf_sha512-HKDF_SHA512_Expand-loop-done-preserved {𝓁} : hkdf_sha512-HKDF_SHA512_Expand-loop-done-preserved-goal {𝓁}
+hkdf_sha512-HKDF_SHA512_Expand-loop-done-preserved known =
+    let prk : List ℕ = known.args.prk.now in
+    let info : List ℕ = known.args.info.now in
+    let last : List ℕ = t (hmac sha512 128) prk info known.loop-done.i in
+    let k0 : List ℕ = key0 sha512 128 prk in
+    let chained : Keyed512 iv512 k0 last known.if-i-gt0.hmac.md_ctx known.if-i-gt0.hmac.i_ctx known.if-i-gt0.hmac.o_ctx =
+      elim known.if-i-gt0.branch [
+        | inl way ↦
+          rw way.hmac-is
+            (subst (λ m. Keyed512 iv512 k0 m way.borrow-HMAC_SHA512_Update.new.md_ctx
+                way.borrow-HMAC_SHA512_Update.new.i_ctx way.borrow-HMAC_SHA512_Update.new.o_ctx)
+              (known.loop-done.invariant.last way.if-i-gt0.is)
+              (way.HMAC_SHA512_Update.ensures.value iv512 k0 [] known.HMAC_SHA512_Init-start.ensures.value))
+        | inr way ↦
+          rw way.hmac-is
+            (subst (λ m. Keyed512 iv512 k0 m known.HMAC_SHA512_Init-start.result.md_ctx
+                known.HMAC_SHA512_Init-start.result.i_ctx known.HMAC_SHA512_Init-start.result.o_ctx)
+              (t-none (hmac sha512 128) prk info known.loop-done.i way.if-i-gt0.is)
+              known.HMAC_SHA512_Init-start.ensures.value)
+      ] in
+    let block : known.HMAC_SHA512_Final-prev.result ≡ t (hmac sha512 128) prk info (suc known.loop-done.i) =
+      known.HMAC_SHA512_Final-prev.ensures.value k0 _
+        (known.HMAC_SHA512_Update-3.ensures.value iv512 k0 _
+          (known.HMAC_SHA512_Update-2.ensures.value iv512 k0 last chained))
+      ∙ t-next (hmac sha512 128) prk info known.loop-done.i known.i.result known.i.is in
+    let at : known.i.result ≡ suc known.loop-done.i = omega known.i.is in
+      rw at (next (hmac sha512 128) 64 prk info known.loop-done.i known.loop-done.done known.put-done.result
+        known.loop-done.prev known.loop-done.okm known.HMAC_SHA512_Final-prev.result known.borrow-put.new
+        known.loop-done.invariant (omega (known.loop-done-test.is, known.len-2.ensures.value)) block
+        known.HMAC_SHA512_Final-prev.range-length known.put-done.ensures.size known.put-done.ensures.length
+        known.put-done.ensures.value)
+
+pub hkdf_sha512-HKDF_SHA512_Expand-loop-done-smaller {𝓁} : hkdf_sha512-HKDF_SHA512_Expand-loop-done-smaller-goal {𝓁}
+hkdf_sha512-HKDF_SHA512_Expand-loop-done-smaller known =
+    omega (known.put-done.ensures.size, known.put-done.ensures.length, known.HMAC_SHA512_Final-prev.range-length,
+      known.loop-done-test.is, known.len-2.ensures.value)
+
+pub hkdf_sha512-HKDF_SHA512_Expand-returns-clause-done {𝓁} : hkdf_sha512-HKDF_SHA512_Expand-returns-clause-done-goal {𝓁}
+hkdf_sha512-HKDF_SHA512_Expand-returns-clause-done known fits =
+    (refl,
+      known.end-okm
+      ∙ finished (hmac sha512 128) 64 known.args.prk.now known.args.info.now known.loop-done.i known.loop-done.done
+          known.loop-done.prev known.loop-done.okm known.loop-done.invariant
+          (omega (known.loop-done-test.is, known.len-2.ensures.value))
+      ∙ ap (expand (hmac sha512 128) 64 known.args.prk.now known.args.info.now) known.loop-done.okm-keeps_length)

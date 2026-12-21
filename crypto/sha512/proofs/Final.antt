@@ -1,0 +1,98 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Lemmas on the last buffer, which `SHA512_Final` fills with what was kept, the padding and the length.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.sha512.crate.proofs.Chain use paste-front
+from Rattle.sha512.specs.Fips use length_block, padding, zeros
+from Rattle.sha512.specs.Internal use paste
+from native.List use
+    drop-replicate, length, lengths, replicate, set, take, take-append, take-replicate,
+    take_of_length-le
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The number of bits wraps, but its low 128 bits are right.
+pub length_block-is : (size len bits : ℕ) → len ≡ size % 2 ^ 128 → bits ≡ len * 8 % 2 ^ 128 →
+    [ bits / 2 ^ 120 % 256, bits / 2 ^ 112 % 256, bits / 2 ^ 104 % 256, bits / 2 ^ 96 % 256,
+      bits / 2 ^ 88 % 256, bits / 2 ^ 80 % 256, bits / 2 ^ 72 % 256, bits / 2 ^ 64 % 256,
+      bits / 2 ^ 56 % 256, bits / 2 ^ 48 % 256, bits / 2 ^ 40 % 256, bits / 2 ^ 32 % 256,
+      bits / 2 ^ 24 % 256, bits / 2 ^ 16 % 256, bits / 2 ^ 8 % 256, bits / 2 ^ 0 % 256 ]
+    ≡ length_block (8 * size)
+length_block-is size len bits is_len is_bits =
+    let b0 : bits / 2 ^ 120 % 256 ≡ 8 * size / 2 ^ 120 % 256 = omega in
+    let b1 : bits / 2 ^ 112 % 256 ≡ 8 * size / 2 ^ 112 % 256 = omega in
+    let b2 : bits / 2 ^ 104 % 256 ≡ 8 * size / 2 ^ 104 % 256 = omega in
+    let b3 : bits / 2 ^ 96 % 256 ≡ 8 * size / 2 ^ 96 % 256 = omega in
+    let b4 : bits / 2 ^ 88 % 256 ≡ 8 * size / 2 ^ 88 % 256 = omega in
+    let b5 : bits / 2 ^ 80 % 256 ≡ 8 * size / 2 ^ 80 % 256 = omega in
+    let b6 : bits / 2 ^ 72 % 256 ≡ 8 * size / 2 ^ 72 % 256 = omega in
+    let b7 : bits / 2 ^ 64 % 256 ≡ 8 * size / 2 ^ 64 % 256 = omega in
+    let b8 : bits / 2 ^ 56 % 256 ≡ 8 * size / 2 ^ 56 % 256 = omega in
+    let b9 : bits / 2 ^ 48 % 256 ≡ 8 * size / 2 ^ 48 % 256 = omega in
+    let b10 : bits / 2 ^ 40 % 256 ≡ 8 * size / 2 ^ 40 % 256 = omega in
+    let b11 : bits / 2 ^ 32 % 256 ≡ 8 * size / 2 ^ 32 % 256 = omega in
+    let b12 : bits / 2 ^ 24 % 256 ≡ 8 * size / 2 ^ 24 % 256 = omega in
+    let b13 : bits / 2 ^ 16 % 256 ≡ 8 * size / 2 ^ 16 % 256 = omega in
+    let b14 : bits / 2 ^ 8 % 256 ≡ 8 * size / 2 ^ 8 % 256 = omega in
+    let b15 : bits / 2 ^ 0 % 256 ≡ 8 * size % 256 = omega in
+      cc
+
+-- One block is enough if the mark and the length fit behind what was kept.
+pub fills-one : (num size : ℕ) → num ≡ size % 128 → num < 112 → num + 17 + zeros size ≡ 128 * 1
+fills-one num size is below = omega
+
+pub fills-two : (num size : ℕ) → num ≡ size % 128 → 112 ≤ num → num + 17 + zeros size ≡ 128 * 2
+fills-two num size is above = omega
+
+set-past : (kept rest : List ℕ) (x y : ℕ) →
+    set (kept ++ y ∷ rest) (length kept) x ≡ kept ++ x ∷ rest
+set-past [] rest x y = refl
+set-past (z ∷ kept) rest x y = ap (λ l. z ∷ l) (set-past kept rest x y)
+
+-- The buffer starts as zeros. `kept` is written at its start, and then the byte 0x80.
+marked : (kept : List ℕ) (num : ℕ) → length kept ≡ num → num < 128 →
+    set (paste 0 (replicate 256 0) kept) num 128 ≡ kept ++ 128 ∷ replicate (255 - num) 0
+unfolding replicate
+marked kept num size below =
+    let left : 256 - (0 + length kept) ≡ suc (255 - num) = omega in
+    let start : paste 0 (replicate 256 0) kept ≡ kept ++ 0 ∷ replicate (255 - num) 0 =
+      ap (λ l. kept ++ l)
+        (drop-replicate (0 + length kept) 256 0 ∙ ap (λ n. replicate n 0) left) in
+      ap (λ l. set l num 128) start
+      ∙ ap (λ n. set (kept ++ 0 ∷ replicate (255 - num) 0) n 128) (sym size)
+      ∙ set-past kept (replicate (255 - num) 0) 128 0
+
+cut-short : (kept : List ℕ) (num zeroed at : ℕ) → length kept ≡ num → at ≡ num + suc zeroed →
+    zeroed ≤ 255 - num →
+    take at (kept ++ 128 ∷ replicate (255 - num) 0) ≡ kept ++ 128 ∷ replicate zeroed 0
+cut-short kept num zeroed at size is_at below =
+    let front : take at kept ≡ kept = take_of_length-le kept (omega (size, is_at)) in
+    let left : at - length kept ≡ suc zeroed = omega (size, is_at) in
+    let back : take zeroed (replicate (255 - num) 0) ≡ replicate zeroed 0 =
+      take-replicate zeroed (255 - num) 0 ∙ ap (λ n. replicate n 0) omega in
+      take-append at kept (128 ∷ replicate (255 - num) 0)
+      ∙ ap (λ l. l ++ take (at - length kept) (128 ∷ replicate (255 - num) 0)) front
+      ∙ ap (λ n. kept ++ take n (128 ∷ replicate (255 - num) 0)) left
+      ∙ ap (λ l. kept ++ 128 ∷ l) back
+
+pub last-is : (kept ending : List ℕ) (num size blocks : ℕ) → length kept ≡ num → num < 128 →
+    num + 17 + zeros size ≡ 128 * blocks → blocks ≤ 2 → length ending ≡ 16 →
+    ending ≡ length_block (8 * size) →
+    take (128 * blocks)
+      (paste (128 * blocks - 16) (set (paste 0 (replicate 256 0) kept) num 128) ending)
+    ≡ kept ++ padding size
+unfolding padding
+last-is kept ending num size blocks is_num below fills few sixteen is_ending =
+    let buffer : List ℕ = set (paste 0 (replicate 256 0) kept) num 128 in
+    let start : List ℕ = kept ++ 128 ∷ replicate (255 - num) 0 in
+    let is_buffer : buffer ≡ start = marked kept num is_num below in
+    let long : length start ≡ 256 = grind (lengths) in
+    let at : 128 * blocks ≡ 128 * blocks - 16 + length ending = omega in
+      ap (λ n. take n (paste (128 * blocks - 16) buffer ending)) at
+      ∙ ap (λ l. take (128 * blocks - 16 + length ending) (paste (128 * blocks - 16) l ending)) is_buffer
+      ∙ paste-front (128 * blocks - 16) start ending (omega long)
+      ∙ ap (λ l. l ++ ending) (cut-short kept num (zeros size) (128 * blocks - 16) is_num omega omega)
+      ∙ append_assoc kept (128 ∷ replicate (zeros size) 0) ending
+      ∙ ap (λ l. kept ++ ((128 ∷ replicate (zeros size) 0) ++ l)) is_ending

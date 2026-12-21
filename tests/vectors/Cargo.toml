@@ -1,0 +1,16 @@
+[package]
+name = "vectors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+discv5 = { path = "../../crates/discv5" }
+discv5_aes = { path = "../../crates/discv5_aes" }
+discv5_secp256k1 = { path = "../../crates/discv5_secp256k1" }
+discv5_wire = { path = "../../crates/discv5_wire" }
+enr = { path = "../../crates/enr" }

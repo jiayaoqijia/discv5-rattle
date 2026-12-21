@@ -1,0 +1,102 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps, and why it ends.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_xor, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ℕ
+from Rattle.core.specs.Numbers.Bits use of_big_endian
+from Rattle.ghash.crate.given use
+    GHASH_update-given, group-eight-given, group-two-given, key-multiply-given, key-powers-given, key-products-given,
+    key-steps-given, key-tables-given
+from Rattle.ghash.crate.proofs.Horner use horner
+from Rattle.ghash.crate.proofs.Rows use all_rows, pair_row
+from Rattle.ghash.crate.proofs.Tables use Product
+from Rattle.ghash.specs use Holds, Steps, V, Z, blocks, chain, pad, power
+from native.Bool use eqb
+from native.List use get_elem?, get_or, length
+from std.Bool use cond
+from std.List use List, []
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub key-steps {𝓁} : key-steps-given {𝓁, _}
+key-steps = record {
+  loop-i = λ now.
+    (now.i ≤ 128)
+    × (now.v ≡ V now.h now.i)
+    × (length now.steps ≡ 128)
+    × ((j : ℕ) → j < now.i → get_elem? now.steps j ≡ some (V now.h j));
+  loop-i-measure = λ now. 128 - now.i;
+}
+
+-- Round i adds V_i and V_(64+i). So z has the first i values of the left half, and the first i of the right half.
+abbrev pub key-multiply {𝓁} : key-multiply-given {𝓁, _}
+key-multiply = record {
+  loop-i = λ now.
+    (now.i ≤ 64)
+    × ((H : ℕ) → Steps H now.steps.now →
+        now.z ≡ bit_xor (bit_xor (Z now.x H now.i) (Z now.x H 64)) (Z now.x H (64 + now.i)));
+  loop-i-measure = λ now. 64 - now.i;
+}
+
+abbrev pub key-powers {𝓁} : key-powers-given {𝓁, _}
+key-powers = record {
+  loop-i = λ now.
+    (1 ≤ now.i)
+    × (now.i ≤ 8)
+    × (length now.powers ≡ 8)
+    × ((j : ℕ) → j < now.i → get_or now.powers j 0 ≡ power now.h j);
+  loop-i-measure = λ now. 8 - now.i;
+}
+
+abbrev pub key-products {𝓁} : key-products-given {𝓁, _}
+key-products = record {
+  loop-r = λ now.
+    (now.r ≤ 16)
+    × (length now.rows ≡ 16)
+    × ((r h n : ℕ) → r < now.r → h < 2 → n < 16 →
+        Product (get_or now.rows r []) (cond (eqb h 0) now.a now.b) r h 0 n);
+  loop-r-measure = λ now. 16 - now.r;
+}
+
+abbrev pub key-tables {𝓁} : key-tables-given {𝓁, _}
+key-tables = record {
+  loop-g = λ now.
+    (now.g ≤ 4)
+    × (length now.rows ≡ 8)
+    × ((j r h n : ℕ) → j < 2 * now.g → r < 16 → h < 2 → n < 16 →
+        Product (get_or (get_or now.rows j []) r []) (power now.h (7 - (2 * (j / 2) + h))) r h (j % 2) n);
+  loop-g-measure = λ now. 4 - now.g;
+}
+
+-- The rows from r on are done.
+abbrev pub group-eight {𝓁} : group-eight-given {𝓁, _}
+group-eight = record {
+  loop-r = λ now.
+    (now.r ≤ 16)
+    × ((H : List ℕ) → Holds H now.rows.now →
+        now.z ≡ horner (λ i. all_rows now.x.now (of_big_endian H) (now.r + i)) (16 - now.r));
+  loop-r-measure = λ now. now.r;
+}
+
+abbrev pub group-two {𝓁} : group-two-given {𝓁, _}
+group-two = record {
+  loop-r = λ now.
+    (now.r ≤ 16)
+    × ((H : List ℕ) → Holds H now.rows.now →
+        now.z ≡ horner (λ i. pair_row now.x.now (of_big_endian H) 3 (now.r + i)) (16 - now.r));
+  loop-r-measure = λ now. now.r;
+}
+
+-- The answer for what is left is the answer for all of x.
+abbrev pub GHASH_update {𝓁} : GHASH_update-given {𝓁, _}
+GHASH_update = record {
+  loop-rest = λ now.
+    (H : List ℕ) → Holds H now.key.now.rows →
+      chain (of_big_endian H) now.sum (blocks now.rest.now) (pad now.rest.now)
+        ≡ chain (of_big_endian H) now.args.y (blocks now.x.now) (pad now.x.now);
+  loop-rest-measure = λ now. length now.rest;
+}

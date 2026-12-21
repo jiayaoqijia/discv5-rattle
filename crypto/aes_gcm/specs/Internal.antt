@@ -1,0 +1,38 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the code keeps for a key.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.aes_core.specs.Fips use encrypt
+from Rattle.aes_gcm.specs.Nist use len, subkey
+from Rattle.aes_gcm.types use AES_GCM_KEY
+from Rattle.aes_sixteen.specs.Layout use HoldsPlanes, block_of
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from native.List use drop, take
+from std.List use List, ◌++◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+use Rattle.ghash.specs.Internal as ghash
+
+abbrev pub KeySize : List ℕ → Type 0
+KeySize k = (len k ≡ 128) ⊎ (len k ≡ 192) ⊎ (len k ≡ 256)
+
+-- `key` holds the AES key k, expanded, and is ready to multiply by the hash subkey of AES with k.
+
+pub record Holds (k : List ℕ) (key : AES_GCM_KEY) : Type 0 where
+  pub cipher : HoldsPlanes k key.aes.keys key.aes.rounds
+  pub hash : ghash.Holds (subkey (encrypt k)) key.ghash.rows
+
+-- ---- What only contracts inside this crate need
+
+-- The counter block j after CB: `inc32`, j times.
+
+abbrev pub after : List ℕ → ℕ → List ℕ
+after CB j = take 12 CB ++ big_endian 4 ((of_big_endian (drop 12 CB) + j) % 2 ^ 32)
+
+-- `first` has CIPH of 16 counter blocks, from CB on.
+
+pub record Stream (CIPH : List ℕ → List ℕ) (CB first : List ℕ) : Type 0 where
+  pub mask : block_of first 0 ≡ CIPH CB
+  pub each : (j : ℕ) → j < 16 → block_of first j ≡ CIPH (after CB j)

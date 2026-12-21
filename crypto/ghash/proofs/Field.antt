@@ -1,0 +1,282 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Laws of the standard's product, which let the code reorder its sums. `V Y i` is Y times x^i.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.ghash.crate.proofs.Checks use all_below, each_below
+from Rattle.ghash.specs.Internal use power
+from Rattle.ghash.specs.Nist use R, V, Z, bit, next, times
+from native.Bits use
+    bit_xor-div-two-pow, bit_xor-lt-two-pow, bit_xor-mod-two-pow, bit_xor-zero, bit_xor_assoc,
+    bit_xor_cancel_left, bit_xor_comm, bit_xor_left_comm, bit_xor_self, mul-two-pow-bit_xor, two-pow-pos, zero-bit_xor
+from native.Bool use eqb
+from native.Nat use div-add-mod', div-div-eq-div-mul, div-lt_iff_lt-mul, mod-lt, mul_left_comm, pow-add
+from std.Bool use cond, true
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset sums = (bit_xor_assoc, bit_xor_comm, bit_xor_left_comm, bit_xor_self, bit_xor_cancel_left, bit_xor-zero,
+    zero-bit_xor)
+
+-- ---- The sum of two values, one step of V after the other
+
+-- `cond` on a bit, as a function of both values
+pub pick-xor : (a b x y u v : ℕ) → a < 2 → b < 2 →
+    bit_xor (cond (eqb a 0) x (bit_xor x u)) (cond (eqb b 0) y (bit_xor y u))
+      ≡ cond (eqb (bit_xor a b) 0) (bit_xor x y) (bit_xor (bit_xor x y) u)
+pick-xor zero zero x y u v p q = refl
+pick-xor zero (suc zero) x y u v p q = simp sums
+pick-xor (suc zero) zero x y u v p q = simp sums
+pick-xor (suc zero) (suc zero) x y u v p q = simp sums
+pick-xor (suc (suc a)) b x y u v p q = absurd (omega p)
+pick-xor a (suc (suc b)) x y u v p q = absurd (omega q)
+
+pub next-xor : (a b : ℕ) → next (bit_xor a b) ≡ bit_xor (next a) (next b)
+unfolding next
+next-xor a b =
+    sym
+      (pick-xor (a % 2) (b % 2) (a / 2) (b / 2) R 0 omega omega
+      ∙ ap₂ (λ p h. cond (eqb p 0) h (bit_xor h R)) (sym (bit_xor-mod-two-pow 1 a b))
+          (sym (bit_xor-div-two-pow 1 a b)))
+
+pub V-xor : (a b n : ℕ) → V (bit_xor a b) n ≡ bit_xor (V a n) (V b n)
+unfolding V
+V-xor a b zero = refl
+V-xor a b (suc n) = ap next (V-xor a b n) ∙ next-xor (V a n) (V b n)
+
+pub V-zero : (n : ℕ) → V 0 n ≡ 0
+unfolding V next
+V-zero zero = refl
+V-zero (suc n) = ap next (V-zero n)
+
+pub V-add : (a m n : ℕ) → V (V a m) n ≡ V a (m + n)
+unfolding V
+V-add a m zero = ap (V a) {x = m} omega
+V-add a m (suc n) = ap next (V-add a m n) ∙ ap (V a) {x = suc (m + n)} omega
+
+pub V-swap : (a m n : ℕ) → V (V a m) n ≡ V (V a n) m
+V-swap a m n = V-add a m n ∙ ap (V a) omega ∙ sym (V-add a n m)
+
+next-small : (a : ℕ) → a < 2 ^ 128 → next a < 2 ^ 128
+unfolding next
+next-small a small =
+    cases (a % 2) omega
+  where
+    cases : (b : ℕ) → b < 2 → cond (eqb b 0) (a / 2) (bit_xor (a / 2) R) < 2 ^ 128
+    cases zero p = omega small
+    cases (suc zero) p = bit_xor-lt-two-pow 128 (a / 2) R (omega small) omega
+    cases (suc (suc b)) p = absurd (omega p)
+
+pub V-small : (a n : ℕ) → a < 2 ^ 128 → V a n < 2 ^ 128
+unfolding V
+V-small a zero small = small
+V-small a (suc n) small = next-small (V a n) (V-small a n small)
+
+-- While only zeros fall out, V halves.
+pub V-down : (m n : ℕ) → V (m * 2 ^ n) n ≡ m
+unfolding V next
+V-down m zero = omega
+V-down m (suc n) =
+    V-front (m * 2 ^ suc n) n
+    ∙ ap (λ a. V a n)
+        (halved (m * 2 ^ suc n) (m * 2 ^ n)
+          (ap (λ e. m * 2 ^ e) {y = 1 + n} omega ∙ ap (λ p. m * p) (pow-add 2 1 n) ∙ twice m (2 ^ n)))
+    ∙ V-down m n
+  where
+    V-front : (a n : ℕ) → V a (suc n) ≡ V (next a) n
+    V-front a zero = refl
+    V-front a (suc n) = ap next (V-front a n)
+    twice : (m p : ℕ) → m * (2 * p) ≡ 2 * (m * p)
+    twice m p = mul_left_comm m 2 p
+    halved : (a b : ℕ) → a ≡ 2 * b → next a ≡ b
+    halved a b is =
+        ap₂ (λ p h. cond (eqb p 0) h (bit_xor h R)) {x = a % 2} {y = 0} {u = a / 2} {v = b} (omega is) (omega is)
+
+-- ---- The product is a sum in each of its arguments
+
+Z-left : (A B Y n : ℕ) → Z (bit_xor A B) Y n ≡ bit_xor (Z A Y n) (Z B Y n)
+unfolding Z
+Z-left A B Y zero = refl
+Z-left A B Y (suc n) =
+    ap₂ (λ b z. cond (eqb b 0) z (bit_xor z (V Y n)))
+      (ap (λ q. q % 2) (bit_xor-div-two-pow (127 - n) A B)
+        ∙ bit_xor-mod-two-pow 1 (A / 2 ^ (127 - n)) (B / 2 ^ (127 - n)))
+      (Z-left A B Y n)
+    ∙ sym (pick-xor (bit A n) (bit B n) (Z A Y n) (Z B Y n) (V Y n) 0 omega omega)
+
+pub times-left : (A B Y : ℕ) → times (bit_xor A B) Y ≡ bit_xor (times A Y) (times B Y)
+times-left A B Y = Z-left A B Y 128
+
+pub zero-times : (Y : ℕ) → times 0 Y ≡ 0
+unfolding Z
+zero-times Y = none 128
+  where
+    none : (n : ℕ) → Z 0 Y n ≡ 0
+    none zero = refl
+    none (suc n) = ap₂ (λ b z. cond (eqb b 0) z (bit_xor z (V Y n))) {y = 0} omega (none n)
+
+pick-both : (b x y u w : ℕ) → b < 2 →
+    cond (eqb b 0) (bit_xor x y) (bit_xor (bit_xor x y) (bit_xor u w))
+      ≡ bit_xor (cond (eqb b 0) x (bit_xor x u)) (cond (eqb b 0) y (bit_xor y w))
+pick-both zero x y u w p = refl
+pick-both (suc zero) x y u w p = simp sums
+pick-both (suc (suc b)) x y u w p = absurd (omega p)
+
+Z-right : (A Y W n : ℕ) → Z A (bit_xor Y W) n ≡ bit_xor (Z A Y n) (Z A W n)
+unfolding Z
+Z-right A Y W zero = refl
+Z-right A Y W (suc n) =
+    ap₂ (λ z v. cond (eqb (bit A n) 0) z (bit_xor z v)) (Z-right A Y W n) (V-xor Y W n)
+    ∙ pick-both (bit A n) (Z A Y n) (Z A W n) (V Y n) (V W n) omega
+
+-- A power of x moves out of the second argument too.
+pub times-V-right : (A Y k : ℕ) → times A (V Y k) ≡ V (times A Y) k
+unfolding Z
+times-V-right A Y k = to 128
+  where
+    cases : (b z v : ℕ) → b < 2 →
+        cond (eqb b 0) (V z k) (bit_xor (V z k) (V v k)) ≡ V (cond (eqb b 0) z (bit_xor z v)) k
+    cases zero z v p = refl
+    cases (suc zero) z v p = sym (V-xor z v k)
+    cases (suc (suc b)) z v p = absurd (omega p)
+    to : (n : ℕ) → Z A (V Y k) n ≡ V (Z A Y n) k
+    to zero = sym (V-zero k)
+    to (suc n) =
+        ap₂ (λ z v. cond (eqb (bit A n) 0) z (bit_xor z v)) (to n) (V-swap Y k n)
+        ∙ cases (bit A n) (Z A Y n) (V Y n) omega
+
+-- ---- x^128 times Y is R times Y
+
+basis : all_below 128 (λ i. V (2 ^ i) 128) (λ i. times R (2 ^ i)) ≡ true
+unfolding V Z next all_below
+basis = refl
+
+nought : V 0 128 ≡ times R 0
+unfolding V Z next
+nought = refl
+
+from-basis : (n Y : ℕ) → n ≤ 128 → Y < 2 ^ n → V Y 128 ≡ times R Y
+from-basis zero Y fits small = ap (λ Y. V Y 128) {y = 0} (omega small) ∙ nought ∙ ap (times R) {x = 0} (omega small)
+from-basis (suc n) Y fits small =
+    let low : ℕ = Y % 2 ^ n in
+    let rest : V low 128 ≡ times R low = from-basis n low (omega fits) (mod-lt Y (two-pow-pos n)) in
+    let top : Y / 2 ^ n < 2 =
+      (div-lt_iff_lt-mul {k = 2 ^ n} {x = Y} {y = 2} (two-pow-pos n)).1
+        (subst (λ p. Y < p) (ap (λ e. 2 ^ e) {x = suc n} {y = 1 + n} omega ∙ pow-add 2 1 n) small) in
+    let split : Y ≡ bit_xor (Y / 2 ^ n * 2 ^ n) low =
+      sym (div-add-mod' Y (2 ^ n)) ∙ sym (mul-two-pow-bit_xor n (Y / 2 ^ n) low (mod-lt Y (two-pow-pos n))) in
+      ap (λ Y. V Y 128) split
+      ∙ V-xor (Y / 2 ^ n * 2 ^ n) low 128
+      ∙ ap₂ bit_xor (one (Y / 2 ^ n) top) rest
+      ∙ sym (Z-right R (Y / 2 ^ n * 2 ^ n) low 128)
+      ∙ ap (times R) (sym split)
+  where
+    one : (q : ℕ) → q < 2 → V (q * 2 ^ n) 128 ≡ times R (q * 2 ^ n)
+    one zero p =
+      ap (λ Y. V Y 128) {y = 0} omega ∙ nought ∙ ap (times R) {x = 0} omega
+    one (suc zero) p =
+      ap (λ Y. V Y 128) {y = 2 ^ n} omega
+      ∙ each_below 128 (λ i. V (2 ^ i) 128) (λ i. times R (2 ^ i)) basis n (omega fits)
+      ∙ ap (times R) {x = 2 ^ n} omega
+    one (suc (suc q)) p = absurd (omega p)
+
+pub reduced : (Y : ℕ) → Y < 2 ^ 128 → V Y 128 ≡ times R Y
+reduced Y small = from-basis 128 Y omega small
+
+-- ---- x times A, and then times Y
+
+-- The bits of A / 2 are those of A, one place further.
+bit-half : (A n : ℕ) → n < 127 → bit (A / 2) (suc n) ≡ bit A n
+bit-half A n below =
+    ap (λ q. q % 2)
+      (div-div-eq-div-mul A 2 (2 ^ (127 - suc n))
+      ∙ ap (λ d. A / d) (sym (pow-add 2 1 (127 - suc n)) ∙ ap (λ e. 2 ^ e) (omega below)))
+
+pick-next : (b z v : ℕ) → b < 2 →
+    cond (eqb b 0) (next z) (bit_xor (next z) (next v)) ≡ next (cond (eqb b 0) z (bit_xor z v))
+pick-next zero z v p = refl
+pick-next (suc zero) z v p = sym (next-xor z v)
+pick-next (suc (suc b)) z v p = absurd (omega p)
+
+half-steps : (A Y n : ℕ) → A < 2 ^ 128 → n ≤ 127 → Z (A / 2) Y (suc n) ≡ next (Z A Y n)
+unfolding Z V
+half-steps A Y zero small fits =
+    ap (λ b. cond (eqb b 0) 0 (bit_xor 0 Y)) {y = 0} (omega small) ∙ sym (V-zero 1)
+half-steps A Y (suc n) small fits =
+    ap₂ (λ b z. cond (eqb b 0) z (bit_xor z (next (V Y n)))) (bit-half A n (omega fits))
+      (half-steps A Y n small (omega fits))
+    ∙ pick-next (bit A n) (Z A Y n) (V Y n) omega
+
+pub times-next : (A Y : ℕ) → A < 2 ^ 128 → Y < 2 ^ 128 → times (next A) Y ≡ next (times A Y)
+unfolding V Z next
+times-next A Y small_A small_Y =
+    cases (A % 2) omega refl
+  where
+    last : bit A 127 ≡ A % 2
+    last = omega
+    half : times (A / 2) Y ≡ next (Z A Y 127)
+    half = half-steps A Y 127 small_A omega
+    cases : (b : ℕ) → b < 2 → b ≡ A % 2 → times (next A) Y ≡ next (times A Y)
+    cases zero p is =
+        ap (λ b. times (cond (eqb b 0) (A / 2) (bit_xor (A / 2) R)) Y) (sym is)
+        ∙ half
+        ∙ ap (λ b. next (cond (eqb b 0) (Z A Y 127) (bit_xor (Z A Y 127) (V Y 127)))) (is ∙ sym last)
+    cases (suc zero) p is =
+        ap (λ b. times (cond (eqb b 0) (A / 2) (bit_xor (A / 2) R)) Y) (sym is)
+        ∙ times-left (A / 2) R Y
+        ∙ ap₂ bit_xor half (sym (reduced Y small_Y))
+        ∙ sym (next-xor (Z A Y 127) (V Y 127))
+        ∙ ap (λ b. next (cond (eqb b 0) (Z A Y 127) (bit_xor (Z A Y 127) (V Y 127)))) (is ∙ sym last)
+    cases (suc (suc b)) p is = absurd (omega p)
+
+pub times-V : (A Y n : ℕ) → A < 2 ^ 128 → Y < 2 ^ 128 → times (V A n) Y ≡ V (times A Y) n
+unfolding V
+times-V A Y zero small_A small_Y = refl
+times-V A Y (suc n) small_A small_Y =
+    times-next (V A n) Y (V-small A n small_A) small_Y ∙ ap next (times-V A Y n small_A small_Y)
+
+-- ---- The order of two products
+
+pub Z-small : (A Y n : ℕ) → Y < 2 ^ 128 → Z A Y n < 2 ^ 128
+unfolding Z
+Z-small A Y zero small = omega
+Z-small A Y (suc n) small = cases (bit A n) omega (Z-small A Y n small) (V-small Y n small)
+  where
+    cases : (b : ℕ) → b < 2 → {z v : ℕ} → z < 2 ^ 128 → v < 2 ^ 128 → cond (eqb b 0) z (bit_xor z v) < 2 ^ 128
+    cases zero p {z} {v} small_z small_v = small_z
+    cases (suc zero) p {z} {v} small_z small_v = bit_xor-lt-two-pow 128 z v small_z small_v
+    cases (suc (suc b)) p small_z small_v = absurd (omega p)
+
+parts : (A K L n : ℕ) → K < 2 ^ 128 → L < 2 ^ 128 → times (Z A K n) L ≡ Z A (times K L) n
+unfolding Z
+parts A K L zero small_K small_L = zero-times L
+parts A K L (suc n) small_K small_L = cases (bit A n) omega (parts A K L n small_K small_L)
+  where
+    cases : (b : ℕ) → b < 2 → times (Z A K n) L ≡ Z A (times K L) n →
+        times (cond (eqb b 0) (Z A K n) (bit_xor (Z A K n) (V K n))) L
+          ≡ cond (eqb b 0) (Z A (times K L) n) (bit_xor (Z A (times K L) n) (V (times K L) n))
+    cases zero p before = before
+    cases (suc zero) p before =
+        times-left (Z A K n) (V K n) L ∙ ap₂ bit_xor before (times-V K L n small_K small_L)
+    cases (suc (suc b)) p before = absurd (omega p)
+
+pub times-times : (A K L : ℕ) → K < 2 ^ 128 → L < 2 ^ 128 → times (times A K) L ≡ times A (times K L)
+times-times A K L small_K small_L = parts A K L 128 small_K small_L
+
+-- ---- The powers of H
+
+pub power-small : (H n : ℕ) → H < 2 ^ 128 → power H n < 2 ^ 128
+unfolding power
+power-small H zero small = small
+power-small H (suc n) small = Z-small (power H n) H 128 small
+
+-- It doesn't matter on which side the next factor comes.
+power-front : (H n : ℕ) → H < 2 ^ 128 → times H (power H n) ≡ power H (suc n)
+unfolding power
+power-front H zero small = refl
+power-front H (suc n) small =
+    sym (times-times H (power H n) H (power-small H n small) small) ∙ ap (λ p. times p H) (power-front H n small)
+
+pub times-power : (A H n : ℕ) → H < 2 ^ 128 → times (times A H) (power H n) ≡ times A (power H (suc n))
+times-power A H n small =
+    times-times A H (power H n) small (power-small H n small) ∙ ap (times A) (power-front H n small)

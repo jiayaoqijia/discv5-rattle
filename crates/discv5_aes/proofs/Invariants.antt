@@ -1,0 +1,80 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.discv5_aes.crate.given use
+    portable-absorb-given, portable-add_key-given, portable-counters-given, portable-first_block-given,
+    portable-from_planes-given, portable-impl-Aes-apply-given, portable-impl-Aes-encrypt-given,
+    portable-impl-Aes-encrypt_batch-given, portable-impl-Aes-new-given, portable-mix_columns-given,
+    portable-multiply-given, portable-substitute_word-given, portable-to_planes-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌-◌, ◌≡◌, ◌≤◌, ◌<◌
+
+abbrev pub portable-to_planes {𝓁} : portable-to_planes-given {𝓁, _}
+portable-to_planes = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 128 - now.i;
+  loop-bit = λ now. now.i < 128;
+  loop-bit-measure = λ now. 8 - now.bit;
+}
+
+abbrev pub portable-from_planes {𝓁} : portable-from_planes-given {𝓁, _}
+portable-from_planes = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 128 - now.i;
+  loop-bit = λ now. now.i < 128;
+  loop-bit-measure = λ now. 8 - now.bit;
+}
+
+abbrev pub portable-mix_columns {𝓁} : portable-mix_columns-given {𝓁, _}
+portable-mix_columns = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 8 - now.i;
+  loop-i-2 = λ now. ⊤;
+  loop-i-2-measure = λ now. 8 - now.i;
+}
+
+abbrev pub portable-add_key {𝓁} : portable-add_key-given {𝓁, _}
+portable-add_key = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 8 - now.i; }
+
+abbrev pub portable-substitute_word {𝓁} : portable-substitute_word-given {𝓁, _}
+portable-substitute_word = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 4 - now.i; }
+
+abbrev pub portable-impl-Aes-new {𝓁} : portable-impl-Aes-new-given {𝓁, _}
+portable-impl-Aes-new = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 4 - now.i;
+  loop-i-2 = λ now. 4 ≤ now.i;
+  loop-i-2-measure = λ now. 44 - now.i;
+  loop-round = λ now. ⊤;
+  loop-round-measure = λ now. 11 - now.round;
+  loop-j = λ now. now.round < 11;
+  loop-j-measure = λ now. 128 - now.j;
+}
+
+abbrev pub portable-impl-Aes-encrypt_batch {𝓁} : portable-impl-Aes-encrypt_batch-given {𝓁, _}
+portable-impl-Aes-encrypt_batch = record { loop-round = λ now. ⊤; loop-round-measure = λ now. 11 - now.round; }
+
+abbrev pub portable-impl-Aes-encrypt {𝓁} : portable-impl-Aes-encrypt-given {𝓁, _}
+portable-impl-Aes-encrypt = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 16 - now.i; }
+
+abbrev pub portable-impl-Aes-apply {𝓁} : portable-impl-Aes-apply-given {𝓁, _}
+portable-impl-Aes-apply = record {
+  loop-byte = λ now. ⊤;
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 128 - now.i;
+}
+
+abbrev pub portable-counters {𝓁} : portable-counters-given {𝓁, _}
+portable-counters = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 16 - now.i; }
+
+abbrev pub portable-multiply {𝓁} : portable-multiply-given {𝓁, _}
+portable-multiply = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 128 - now.i; }
+
+abbrev pub portable-absorb {𝓁} : portable-absorb-given {𝓁, _}
+portable-absorb = record {
+  loop-byte = λ now. now.count < 16;
+  loop-count = λ now. ⊤;
+  loop-count-measure = λ now. 16 - now.count;
+}
+
+abbrev pub portable-first_block {𝓁} : portable-first_block-given {𝓁, _}
+portable-first_block = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 12 - now.i; }

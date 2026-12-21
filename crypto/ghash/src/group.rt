@@ -1,0 +1,103 @@
+// Copyright 2026 The openssl-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Eight blocks at once, each times its own power of H. The sum is reduced one byte at a time, and once for all blocks.
+
+ghost { from Prim.Native.Nat use bit_xor, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌ };
+ghost { from Rattle.core.specs.Numbers.Bits use of_big_endian };
+ghost { from native.List use get_or };
+
+use std::simd::{ToBytes, u8x32, u64x4};
+
+/// `z` times x^8.
+#[inline(always)]
+fn times_x8(z: u128) -> u128
+    ensures { result ≡ specs.V z 8 }
+{
+    let b = (z % 256) as u64;
+    let c = (b << 8) ^ (b << 7) ^ (b << 6) ^ (b << 1);
+    (z >> 8) ^ ((c as u128) << 112)
+}
+
+/// Blocks 2g and 2g + 1 of the group. The bytes of each are turned around, so that its lowest byte as a number comes
+/// first.
+#[inline(always)]
+fn load(x: &[u8; 128], g: usize) -> u8x32
+    requires { g < 4 }
+    ensures {
+        (h q : ℕ) → h < 2 → q < 16 → get_or result (specs.lane h q) 0 ≡ get_or x.now (16 * (2 * g + h) + q) 0
+    }
+{
+    u8x32::from_slice(x.as_slice().split_at(32 * g).1).swizzle([
+        15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0,
+        31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16,
+    ])
+}
+
+/// In each half, lane p of the result is the lane of `table` that lane p of `at` names.
+#[inline(always)]
+fn look(table: u8x32, at: u8x32) -> u8x32
+    ensures {
+        (h p : ℕ) → h < 2 → p < 16 → get_or at (16 * h + p) 0 < 16 →
+          get_or result (16 * h + p) 0 ≡ get_or table (16 * h + get_or at (16 * h + p) 0) 0
+    }
+{
+    table.swizzle_dyn_within::<16>(at)
+}
+
+/// Byte `r` of the products of every byte of blocks 2g and 2g + 1, which are `x`.
+#[inline(always)]
+fn looked_up(rows: &[[u8x32; 16]; 8], g: usize, r: usize, x: u8x32) -> u8x32
+    requires { (g < 4) × (r < 16) }
+    ensures {
+        (H : List ℕ) → specs.Holds H rows.now → (h q : ℕ) → h < 2 → q < 16 →
+          get_or result (specs.lane h q) 0
+            ≡ specs.byte
+                (specs.times (get_or x (specs.lane h q) 0 * 2 ^ 120)
+                  (specs.power (of_big_endian H) (7 - (2 * g + h)))) r
+    }
+{
+    look(rows[2 * g][r], x >> u8x32::splat(4)) ^ look(rows[2 * g + 1][r], x & u8x32::splat(15))
+}
+
+/// The sum of the two halves, each as a number.
+#[inline(always)]
+fn folded(v: u8x32) -> u128
+    ensures { result ≡ bit_xor (specs.number v 0) (specs.number v 1) }
+{
+    let words = u64x4::from_le_bytes(v).to_array();
+    (((words[1] ^ words[3]) as u128) << 64) | ((words[0] ^ words[2]) as u128)
+}
+
+/// Eight steps of the standard's hash, from 0 on.
+pub(crate) fn eight(x: &[u8; 128], rows: &[[u8x32; 16]; 8]) -> u128
+    ensures { (H : List ℕ) → specs.Holds H rows.now → result ≡ specs.chain (of_big_endian H) 0 8 x.now }
+{
+    let (x0, x1, x2, x3) = (load(x, 0), load(x, 1), load(x, 2), load(x, 3));
+    let mut z: u128 = 0;
+    let mut r: usize = 16;
+    while r > 0 {
+        r -= 1;
+        let sum = looked_up(rows, 0, r, x0)
+            ^ looked_up(rows, 1, r, x1)
+            ^ looked_up(rows, 2, r, x2)
+            ^ looked_up(rows, 3, r, x3);
+        z = times_x8(z) ^ folded(sum);
+    }
+    z
+}
+
+/// The same if only the last two blocks are not zeros.
+pub(crate) fn two(x: &[u8; 128], rows: &[[u8x32; 16]; 8]) -> u128
+    requires { (i : ℕ) → i < 96 → get_or x.now i 0 ≡ 0 }
+    ensures { (H : List ℕ) → specs.Holds H rows.now → result ≡ specs.chain (of_big_endian H) 0 8 x.now }
+{
+    let last = load(x, 3);
+    let mut z: u128 = 0;
+    let mut r: usize = 16;
+    while r > 0 {
+        r -= 1;
+        z = times_x8(z) ^ folded(looked_up(rows, 3, r, last));
+    }
+    z
+}

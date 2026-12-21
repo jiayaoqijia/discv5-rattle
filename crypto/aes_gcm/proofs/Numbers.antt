@@ -1,0 +1,123 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Lemmas on numbers and their bytes, the most significant one first.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from native.Bits use two-pow-pos
+from native.List use drop, get_elem?, length, length-append, replicate, take
+from native.Nat use
+    add-mul, add-mul-div_left, div-div-eq-div-mul, div-eq_of_lt, mul-add-div_right, mul-le-mul_right, mul_assoc,
+    mul_left_comm, pow-add
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+pub record Small (l : List ℕ) : Type 0 where
+  pub each : (i x : ℕ) → get_elem? l i ≡ some x → x < 2 ^ 8
+
+rest : {x : ℕ} {l : List ℕ} → Small (x ∷ l) → Small l
+rest small = record { each = λ i. small.each (suc i) }
+
+pub small-front : (n : ℕ) (l : List ℕ) → Small l → Small (take n l)
+small-front n l small = record { each = each n l small.each }
+  where
+    each : (n : ℕ) (l : List ℕ) → ((i x : ℕ) → get_elem? l i ≡ some x → x < 2 ^ 8) →
+        (i x : ℕ) → get_elem? (take n l) i ≡ some x → x < 2 ^ 8
+    each zero l p i x is = absurd (none-ne-some x is)
+    each (suc n) [] p i x is = absurd (none-ne-some x is)
+    each (suc n) (y ∷ l) p zero x is = p 0 x is
+    each (suc n) (y ∷ l) p (suc i) x is = each n l (λ m. p (suc m)) i x is
+
+pub small-back : (n : ℕ) (l : List ℕ) → Small l → Small (drop n l)
+small-back zero l small = small
+small-back (suc n) [] small = small
+small-back (suc n) (x ∷ l) small = small-back n l (rest small)
+
+pub small-both : (a b : List ℕ) → Small a → Small b → Small (a ++ b)
+small-both a b p q = record { each = each a p.each }
+  where
+    each : (a : List ℕ) → ((i x : ℕ) → get_elem? a i ≡ some x → x < 2 ^ 8) →
+        (i x : ℕ) → get_elem? (a ++ b) i ≡ some x → x < 2 ^ 8
+    each [] p i x is = q.each i x is
+    each (y ∷ a) p zero x is = p 0 x is
+    each (y ∷ a) p (suc i) x is = each a (λ m. p (suc m)) i x is
+
+pub small-zeros : (n : ℕ) → Small (replicate n 0)
+unfolding replicate
+small-zeros n = record { each = each n }
+  where
+    each : (n i x : ℕ) → get_elem? (replicate n 0) i ≡ some x → x < 2 ^ 8
+    each zero i x is = absurd (none-ne-some x is)
+    each (suc n) zero x is = omega (some-injective 0 x is)
+    each (suc n) (suc i) x is = each n i x is
+
+bytes-and-bits : (n : ℕ) → 2 ^ (8 * n) ≡ 256 ^ n
+bytes-and-bits zero = refl
+bytes-and-bits (suc n) =
+    ap (λ m. 2 ^ m) {x = 8 * suc n} {y = 8 + 8 * n} omega
+    ∙ pow-add 2 8 (8 * n)
+    ∙ ap (λ m. 256 * m) (bytes-and-bits n)
+    ∙ sym (pow-add 256 1 n)
+    ∙ ap (λ m. 256 ^ m) {x = 1 + n} {y = suc n} omega
+
+pub joined : (a b : List ℕ) → of_big_endian (a ++ b) ≡ of_big_endian a * 256 ^ length b + of_big_endian b
+joined [] b = omega
+joined (x ∷ a) b =
+    let p : ℕ = 256 ^ length a in
+    let q : ℕ = 256 ^ length b in
+    let both : 256 ^ length (a ++ b) ≡ p * q =
+      ap (λ n. 256 ^ n) (length-append a b) ∙ pow-add 256 (length a) (length b) in
+      ap₂ (λ m n. x * m + n) both (joined a b)
+      ∙ omega (mul_assoc x p q, add-mul (x * p) (of_big_endian a) q)
+
+pub below : (l : List ℕ) → Small l → of_big_endian l < 256 ^ length l
+below [] small = omega
+below (x ∷ l) small =
+    let p : ℕ = 256 ^ length l in
+    let most : suc x * p ≤ 256 * p = mul-le-mul_right p (small.each 0 x refl) in
+      omega (below l (rest small), most, pow-add 256 1 (length l), add-mul x 1 p)
+
+-- The last n bytes of a number don't see what stands above them.
+above : (n d c k : ℕ) → big_endian n (c * 256 ^ (n + d) + k) ≡ big_endian n k
+above zero d c k = refl
+above (suc n) d c k =
+    let p : ℕ = 2 ^ (8 * n) in
+    let higher : c * 256 ^ (suc n + d) ≡ p * (256 * (c * 256 ^ d)) =
+      ap (λ m. c * 256 ^ m) {x = suc n + d} {y = n + (1 + d)} omega
+      ∙ ap (λ m. c * m)
+          (pow-add 256 n (1 + d) ∙ ap₂ (λ a b. a * b) (sym (bytes-and-bits n)) (pow-add 256 1 d))
+      ∙ mul_left_comm c p (256 * 256 ^ d)
+      ∙ ap (λ m. p * m) (mul_left_comm c 256 (256 ^ d)) in
+      ap₂ (λ b l. b ∷ l)
+        (ap (λ m. m / p % 256) (ap (λ m. m + k) higher)
+        ∙ ap (λ m. m / p % 256) {y = k + p * (256 * (c * 256 ^ d))} omega
+        ∙ ap (λ m. m % 256) (add-mul-div_left k (256 * (c * 256 ^ d)) (two-pow-pos (8 * n)))
+        ∙ omega)
+        (ap (λ m. big_endian n (c * 256 ^ m + k)) {y = n + suc d} omega ∙ above n (suc d) c k)
+
+pub again : (l : List ℕ) → Small l → big_endian (length l) (of_big_endian l) ≡ l
+again [] small = refl
+again (x ∷ l) small =
+    let n : ℕ = length l in
+    let p : ℕ = 2 ^ (8 * n) in
+    let k : ℕ = of_big_endian l in
+    let fits : k < p = omega (below l (rest small), bytes-and-bits n) in
+      ap₂ (λ b r. b ∷ r)
+        (ap (λ q. (x * q + k) / p % 256) (sym (bytes-and-bits n))
+        ∙ ap (λ m. m % 256) (mul-add-div_right (two-pow-pos (8 * n)) x k)
+        ∙ ap (λ m. (x + m) % 256) (div-eq_of_lt fits)
+        ∙ omega (small.each 0 x refl))
+        (ap (λ m. big_endian n (x * 256 ^ m + k)) {x = n} {y = n + 0} omega ∙ above n 0 x k ∙ again l (rest small))
+
+pub apart : (m c k : ℕ) → k < 2 ^ 32 → big_endian (m + 4) (c * 2 ^ 32 + k) ≡ big_endian m c ++ big_endian 4 k
+apart zero c k small = above 4 0 c k
+apart (suc m) c k small =
+    let top : (c * 2 ^ 32 + k) / 2 ^ (8 * (m + 4)) ≡ c / 2 ^ (8 * m) =
+      ap (λ n. (c * 2 ^ 32 + k) / 2 ^ n) {y = 32 + 8 * m} omega
+      ∙ ap (λ n. (c * 2 ^ 32 + k) / n) (pow-add 2 32 (8 * m))
+      ∙ sym (div-div-eq-div-mul (c * 2 ^ 32 + k) (2 ^ 32) (2 ^ (8 * m)))
+      ∙ ap (λ n. n / 2 ^ (8 * m)) (omega small) in
+      ap (λ n. big_endian n (c * 2 ^ 32 + k)) {x = suc m + 4} {y = suc (m + 4)} omega
+      ∙ ap₂ (λ b r. b % 256 ∷ r) top (apart m c k small)

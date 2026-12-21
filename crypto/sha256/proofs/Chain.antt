@@ -1,0 +1,228 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Lemmas on the spec's recursions: the schedule, the rounds and the chain of blocks.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.sha256.specs.Fips use
+    block, bytes_of, compress, digest, expand, hash, k256, pad, padding, round, rounds, schedule,
+    word_at, zeros
+from Rattle.sha256.specs.Internal use Holds, paste, whole
+from native.Bool use ltb
+from native.List use
+    drop, drop_of_length-le, drop-append, drop-append_of_le, drop-take, elements, get_or, length,
+    length-append, length-drop, lengths, set, take, take-append-drop, take-append_of_le, take_left
+from std.Bool use cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The schedule
+
+written : (l : List ℕ) (i x : ℕ) → i < length l → take (suc i) (set l i x) ≡ take i l ++ [ x ]
+written [] i x below = absurd omega
+written (y ∷ l) zero x below = refl
+written (y ∷ l) (suc i) x below = ap (λ rest. y ∷ rest) (written l i x omega)
+
+next : (w m : List ℕ) (t x : ℕ) → t < length w → take t w ≡ schedule t m →
+    x ≡ cond (ltb t 16) (word_at m t) (expand (schedule t m) t) →
+    take (suc t) (set w t x) ≡ schedule (suc t) m
+unfolding schedule
+next w m t x below so_far is =
+    written w t x below ∙ ap (λ front. front ++ [ x ]) so_far
+    ∙ ap (λ y. schedule t m ++ [ y ]) is
+
+pub next-loaded : (w m : List ℕ) (t x : ℕ) → t < length w → t < 16 → take t w ≡ schedule t m →
+    x ≡ word_at m t → take (t + 1) (set w t x) ≡ schedule (t + 1) m
+next-loaded w m t x below early so_far is =
+    let test : ltb t 16 ≡ true = grind in
+    let at : t + 1 ≡ suc t = omega in
+      rw at (next w m t x below so_far
+        (is ∙ ap (λ b. cond b (word_at m t) (expand (schedule t m) t)) (sym test)))
+
+pub next-expanded : (w m : List ℕ) (t x : ℕ) → t < length w → 16 ≤ t → take t w ≡ schedule t m →
+    x ≡ expand (take t w) t → take (t + 1) (set w t x) ≡ schedule (t + 1) m
+next-expanded w m t x below late so_far is =
+    let test : ltb t 16 ≡ false = grind in
+    let at : t + 1 ≡ suc t = omega in
+      rw at (next w m t x below so_far
+        (is ∙ ap (λ front. expand front t) so_far
+        ∙ ap (λ b. cond b (word_at m t) (expand (schedule t m) t)) (sym test)))
+
+-- ---- The rounds
+
+pub next-round : (w start state : List ℕ) (t : ℕ) → state ≡ rounds t w start →
+    round state (get_or k256 t 0) (get_or w t 0) ≡ rounds (t + 1) w start
+unfolding rounds
+next-round w start state t so_far =
+    let at : t + 1 ≡ suc t = omega in
+      rw at (ap (λ s. round s (get_or k256 t 0) (get_or w t 0)) so_far)
+
+-- ---- The chain
+
+pub next-block : (iv bytes m : List ℕ) (i : ℕ) → m ≡ drop (64 * i) (take (64 * i + 64) bytes) →
+    compress (hash iv bytes i) m ≡ hash iv bytes (i + 1)
+unfolding hash
+next-block iv bytes m i is =
+    let at : i + 1 ≡ suc i = omega in
+    let size : 64 * i + 64 - 64 * i ≡ 64 = omega in
+      rw at (ap (compress (hash iv bytes i))
+        (is ∙ drop-take (64 * i) (64 * i + 64) bytes ∙ ap (λ n. take n (drop (64 * i) bytes)) size))
+
+-- The hash value after `n` blocks doesn't depend on what follows them.
+pub hash-prefix : (iv front back : List ℕ) (n : ℕ) → 64 * n ≤ length front →
+    hash iv (front ++ back) n ≡ hash iv front n
+unfolding hash
+hash-prefix iv front back zero below = refl
+hash-prefix iv front back (suc n) below =
+    let same : block (front ++ back) n ≡ block front n =
+      ap (take 64) (drop-append_of_le (64 * n) front back omega)
+      ∙ take-append_of_le 64 (drop (64 * n) front) back (rw (length-drop (64 * n) front) omega) in
+      ap (λ h. compress h (block (front ++ back) n)) (hash-prefix iv front back n omega)
+      ∙ ap (compress (hash iv front n)) same
+
+-- Hashing can stop after `k` blocks, and go on from that value.
+pub hash-more : (iv front back : List ℕ) (k j : ℕ) → length front ≡ 64 * k →
+    hash (hash iv front k) back j ≡ hash iv (front ++ back) (k + j)
+unfolding hash
+hash-more iv front back k zero size =
+    let none : k + 0 ≡ k = omega in
+      rw none (sym (hash-prefix iv front back k omega))
+hash-more iv front back k (suc j) size =
+    let at : k + suc j ≡ suc (k + j) = omega in
+    let past : drop (64 * (k + j)) front ≡ [] = grind (elements, lengths) in
+    let left : 64 * (k + j) - length front ≡ 64 * j = omega in
+    let same : drop (64 * j) back ≡ drop (64 * (k + j)) (front ++ back) =
+      sym (drop-append (64 * (k + j)) front back
+        ∙ ap (λ l. l ++ drop (64 * (k + j) - length front) back) past
+        ∙ ap (λ n. drop n back) left) in
+      rw at (ap (λ h. compress h (block back j)) (hash-more iv front back k j size)
+        ∙ ap (λ l. compress (hash iv (front ++ back) (k + j)) (take 64 l)) same)
+
+-- ---- The digest
+
+pub bytes_of-append : (xs ys : List ℕ) → bytes_of (xs ++ ys) ≡ bytes_of xs ++ bytes_of ys
+unfolding bytes_of
+bytes_of-append [] ys = refl
+bytes_of-append (x ∷ xs) ys =
+    ap (λ l. x / 2 ^ 24 % 256 ∷ x / 2 ^ 16 % 256 ∷ x / 2 ^ 8 % 256 ∷ x % 256 ∷ l) (bytes_of-append xs ys)
+
+pub length-bytes_of : (xs : List ℕ) → length (bytes_of xs) ≡ 4 * length xs
+unfolding bytes_of
+length-bytes_of [] = refl
+length-bytes_of (x ∷ xs) = omega (length-bytes_of xs)
+
+-- ---- Writing into a buffer
+
+pub paste-front : (at : ℕ) (old new : List ℕ) → at ≤ length old →
+    take (at + length new) (paste at old new) ≡ take at old ++ new
+paste-front at old new fits =
+    let size : length (take at old ++ new) ≡ at + length new = grind (lengths) in
+      ap (take (at + length new)) (sym (append_assoc (take at old) new (drop (at + length new) old)))
+      ∙ ap (λ n. take n ((take at old ++ new) ++ drop (at + length new) old)) (sym size)
+      ∙ take_left (take at old ++ new) (drop (at + length new) old)
+
+pub paste-fills : (at : ℕ) (old new : List ℕ) → at ≤ length old → at + length new ≡ length old →
+    paste at old new ≡ take at old ++ new
+paste-fills at old new fits ends =
+    ap (λ l. take at old ++ (new ++ l)) (drop_of_length-le old (omega ends))
+    ∙ ap (λ l. take at old ++ l) (append-nil new)
+
+-- ---- A context
+
+-- A message's whole blocks, and the rest of it.
+blocks_of : (m : List ℕ) → length (take (whole m) m) ≡ 64 * (length m / 64)
+blocks_of m = grind (lengths)
+
+hash-whole : (iv m : List ℕ) →
+    hash iv (take (whole m) m) (length m / 64) ≡ hash iv m (length m / 64)
+hash-whole iv m =
+    sym (hash-prefix iv (take (whole m) m) (drop (whole m) m) (length m / 64) (omega (blocks_of m)))
+    ∙ ap (λ l. hash iv l (length m / 64)) (take-append-drop (whole m) m)
+
+-- Going on from a context: `tail` starts with what it kept.
+pub hash-held : (iv m h kept more : List ℕ) (num len j : ℕ) → Holds iv m h kept num len →
+    hash h (take num kept ++ more) j ≡ hash iv (m ++ more) (length m / 64 + j)
+hash-held iv m h kept more num len j held =
+    let front : List ℕ = take (whole m) m in
+    let start : h ≡ hash iv front (length m / 64) = held.hashed ∙ sym (hash-whole iv m) in
+    let tail : take num kept ++ more ≡ drop (whole m) m ++ more = ap (λ l. l ++ more) held.rest in
+    let all : front ++ (drop (whole m) m ++ more) ≡ m ++ more =
+      sym (append_assoc front (drop (whole m) m) more)
+      ∙ ap (λ l. l ++ more) (take-append-drop (whole m) m) in
+      ap (λ l. hash h l j) tail
+      ∙ ap (λ s. hash s (drop (whole m) m ++ more) j) start
+      ∙ hash-more iv front (drop (whole m) m ++ more) (length m / 64) j (blocks_of m)
+      ∙ ap (λ l. hash iv l (length m / 64 + j)) all
+
+pub holds-nothing : (iv kept : List ℕ) → Holds iv [] iv kept 0 0
+unfolding hash
+holds-nothing iv kept = record { hashed = refl; count = refl; rest = refl; total = refl }
+
+-- A short piece only goes into the buffer.
+pub holds-kept : (iv m h kept kept2 piece : List ℕ) (num len num2 len2 : ℕ) →
+    Holds iv m h kept num len → length kept ≡ 64 → num + length piece < 64 →
+    kept2 ≡ paste num kept piece → num2 ≡ num + length piece →
+    len2 ≡ (len + length piece) % 2 ^ 64 → Holds iv (m ++ piece) h kept2 num2 len2
+holds-kept iv m h kept kept2 piece num len num2 len2 held room short is_kept is_num is_len =
+    let size : length (m ++ piece) ≡ length m + length piece = length-append m piece in
+    let same : length (m ++ piece) / 64 ≡ length m / 64 = omega (size, held.count) in
+      record {
+        hashed = held.hashed ∙ sym (hash-prefix iv m piece (length m / 64) omega)
+          ∙ ap (hash iv (m ++ piece)) (sym same);
+        count = omega (size, held.count, is_num);
+        rest =
+          ap (λ n. take n kept2) is_num
+          ∙ ap (take (num + length piece)) is_kept
+          ∙ paste-front num kept piece omega
+          ∙ ap (λ l. l ++ piece) held.rest
+          ∙ sym (drop-append_of_le (whole m) m piece omega)
+          ∙ ap (λ n. drop (64 * n) (m ++ piece)) (sym same);
+        total = omega (size, held.total, is_len);
+      }
+
+-- A context whose message is whole blocks takes a long piece: it hashes what it can, and keeps the rest.
+pub holds-hashed : (iv m h kept piece : List ℕ) (blocks len : ℕ) → length m ≡ 64 * blocks →
+    h ≡ hash (hash iv m blocks) piece (length piece / 64) →
+    take (length piece % 64) kept ≡ drop (64 * (length piece / 64)) piece →
+    len ≡ (length m + length piece) % 2 ^ 64 →
+    Holds iv (m ++ piece) h kept (length piece % 64) len
+holds-hashed iv m h kept piece blocks len whole_blocks is_h is_kept is_len =
+    let size : length (m ++ piece) ≡ length m + length piece = length-append m piece in
+    let count : length (m ++ piece) / 64 ≡ blocks + length piece / 64 = omega in
+    let past : drop (64 * (blocks + length piece / 64)) m ≡ [] = grind (elements, lengths) in
+    let left : 64 * (blocks + length piece / 64) - length m ≡ 64 * (length piece / 64) = omega in
+      record {
+        hashed = is_h ∙ hash-more iv m piece blocks (length piece / 64) whole_blocks
+          ∙ ap (hash iv (m ++ piece)) (sym count);
+        count = omega;
+        rest = is_kept
+          ∙ ap (λ n. drop n piece) (sym left)
+          ∙ ap (λ l. l ++ drop (64 * (blocks + length piece / 64) - length m) piece) (sym past)
+          ∙ sym (drop-append (64 * (blocks + length piece / 64)) m piece)
+          ∙ ap (λ n. drop (64 * n) (m ++ piece)) (sym count);
+        total = omega;
+      }
+
+-- ---- The padding
+
+pub length-padding : (size : ℕ) → length (padding size) ≡ 9 + zeros size
+unfolding padding
+length-padding size = grind (lengths)
+
+-- The blocks that are left hold what was kept, and the padding.
+pub finishes : (iv m h kept last : List ℕ) (num len blocks : ℕ) → Holds iv m h kept num len →
+    num + 9 + zeros (length m) ≡ 64 * blocks →
+    take (64 * blocks) last ≡ take num kept ++ padding (length m) → 64 * blocks ≤ length last →
+    bytes_of (hash h last blocks) ≡ digest iv m
+unfolding digest
+finishes iv m h kept last num len blocks held fills is_last long =
+    let size : length (pad m) ≡ length m + (9 + zeros (length m)) =
+      length-append m (padding (length m)) ∙ ap (λ n. length m + n) (length-padding (length m)) in
+    let count : length (pad m) / 64 ≡ length m / 64 + blocks = omega (size, held.count) in
+    let cut : 64 * blocks ≤ length (take (64 * blocks) last) = grind (lengths) in
+      ap bytes_of
+        (ap (λ l. hash h l blocks) (sym (take-append-drop (64 * blocks) last))
+        ∙ hash-prefix h (take (64 * blocks) last) (drop (64 * blocks) last) blocks cut
+        ∙ ap (λ l. hash h l blocks) is_last
+        ∙ hash-held iv m h kept (padding (length m)) num len blocks held
+        ∙ ap (hash iv (pad m)) (sym count))

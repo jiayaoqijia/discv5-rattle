@@ -1,0 +1,18 @@
+[package]
+name = "discv5"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+discv5_sessions = { path = "../discv5_sessions" }
+discv5_table = { path = "../discv5_table" }
+discv5_wire = { path = "../discv5_wire" }
+enr = { path = "../enr" }
+
+[dev-dependencies]
+discv5_aes = { path = "../discv5_aes" }

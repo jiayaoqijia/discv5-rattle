@@ -1,0 +1,194 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- AES-128, AES-192 and AES-256, as FIPS 197 defines them. The section numbers are that document's.
+--
+-- A byte is a number below 256, whose bit i is the coefficient of x ^ i. Keys, blocks and words are lists of bytes.
+-- This file is what a reader has to compare with the standard. Beside it, the contracts of the public functions name
+-- only `Holds`, which says in `Internal` how the code keeps an expanded key.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, get_or, length, take
+from std.Bool use ◌&&◌, cond
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- Section 3.1: a block is 128 bits, which are 16 bytes.
+
+abbrev pub Block : List ℕ → Type 0
+Block b = (length b ≡ 16) × ((i x : ℕ) → get_elem? b i ≡ some x → x < 2 ^ 8)
+
+-- Section 3.4: the state has 4 rows and 4 columns, and s[r, c] is byte r + 4c of the input. Here it stays in that
+-- order.
+
+abbrev pub at : List ℕ → ℕ → ℕ → ℕ
+at s r c = get_or s (r + 4 * c) 0
+
+abbrev pub column : (ℕ → ℕ → ℕ) → ℕ → List ℕ
+column s c = [ s 0 c, s 1 c, s 2 c, s 3 c ]
+
+abbrev pub state : (ℕ → ℕ → ℕ) → List ℕ
+state s = column s 0 ++ column s 1 ++ column s 2 ++ column s 3
+
+-- Section 4.1: the sum of two bytes is their exclusive or. This is the sum of two lists of them.
+
+unfoldable pub sum : List ℕ → List ℕ → List ℕ
+sum (x ∷ xs) (y ∷ ys) = bit_xor x y ∷ sum xs ys
+sum _ _ = []
+
+-- Section 4.2: XTIMES multiplies by x, modulo x^8 + x^4 + x^3 + x + 1.
+
+unfoldable pub xtimes : ℕ → ℕ
+xtimes b = cond (ltb b 128) (2 * b) (bit_xor (2 * b - 256) 0x1b)
+
+-- c • b is the sum of x^i • b for each bit i of c that is set. `n` counts the bits that are left.
+
+unfoldable pub times : (n c b : ℕ) → ℕ
+times zero _ _ = 0
+times (suc n) c b = bit_xor (cond (eqb (c % 2) 1) b 0) (times n (c / 2) (xtimes b))
+
+abbrev pub mul : ℕ → ℕ → ℕ
+mul c b = times 8 c b
+
+unfoldable pub power : ℕ → ℕ → ℕ
+power _ zero = 1
+power b (suc n) = mul b (power b n)
+
+-- Section 4.4: the inverse of b is b^254. For b = 0 that is 0, as SUBBYTES wants it.
+
+abbrev pub inverse : ℕ → ℕ
+inverse b = power b 254
+
+-- Section 5.1.1: SBOX is the inverse, and then an affine map on its bits with the constant 01100011.
+
+abbrev pub bit : ℕ → ℕ → ℕ
+bit b i = b / 2 ^ i % 2
+
+abbrev pub affine_bit : ℕ → ℕ → ℕ
+affine_bit b i =
+    (bit b i + bit b ((i + 4) % 8) + bit b ((i + 5) % 8) + bit b ((i + 6) % 8) + bit b ((i + 7) % 8) + bit 0x63 i) % 2
+
+unfoldable pub from_bits : ℕ → (ℕ → ℕ) → ℕ
+from_bits zero _ = 0
+from_bits (suc n) f = from_bits n f + 2 ^ n * f n
+
+unfoldable pub sbox : ℕ → ℕ
+sbox b = from_bits 8 (affine_bit (inverse b))
+
+abbrev pub sub_bytes : List ℕ → List ℕ
+sub_bytes s = map sbox s
+
+-- Section 5.1.2
+
+unfoldable pub shift_rows : List ℕ → List ℕ
+shift_rows s = state (λ r c. at s r ((c + r) % 4))
+
+-- Section 5.1.3: each column is multiplied by a fixed matrix, whose rows are these.
+
+abbrev pub row : (a0 a1 a2 a3 : ℕ) → List ℕ → ℕ → ℕ
+row a0 a1 a2 a3 s c =
+    bit_xor (bit_xor (bit_xor (mul a0 (at s 0 c)) (mul a1 (at s 1 c))) (mul a2 (at s 2 c))) (mul a3 (at s 3 c))
+
+abbrev pub mix : List ℕ → ℕ → List ℕ
+mix s c = [ row 2 3 1 1 s c, row 1 2 3 1 s c, row 1 1 2 3 s c, row 3 1 1 2 s c ]
+
+unfoldable pub mix_columns : List ℕ → List ℕ
+mix_columns s = mix s 0 ++ mix s 1 ++ mix s 2 ++ mix s 3
+
+-- Section 5.2: the key schedule, as words of 4 bytes. `Nk` is the number of words in the key.
+
+abbrev pub word : List (List ℕ) → ℕ → List ℕ
+word w i = get_or w i []
+
+abbrev pub rot_word : List ℕ → List ℕ
+rot_word a = drop 1 a ++ take 1 a
+
+abbrev pub rcon : ℕ → List ℕ
+rcon j = [ power 2 (j - 1), 0, 0, 0 ]
+
+unfoldable pub temp : ℕ → List (List ℕ) → ℕ → List ℕ
+temp Nk w i =
+    cond (eqb (i % Nk) 0) (sum (sub_bytes (rot_word (word w (i - 1)))) (rcon (i / Nk)))
+      (cond (ltb 6 Nk && eqb (i % Nk) 4) (sub_bytes (word w (i - 1))) (word w (i - 1)))
+
+-- The first n words.
+unfoldable pub key_expansion : ℕ → List ℕ → ℕ → List (List ℕ)
+key_expansion _ _ zero = []
+key_expansion Nk key (suc i) =
+    let w : List (List ℕ) = key_expansion Nk key i in
+      w ++ [ cond (ltb i Nk) (take 4 (drop (4 * i) key)) (sum (word w (i - Nk)) (temp Nk w i)) ]
+
+-- Section 5.1.4: the round key is words 4 * round to 4 * round + 3.
+
+abbrev pub round_key : List (List ℕ) → ℕ → List ℕ
+round_key w round = word w (4 * round) ++ word w (4 * round + 1) ++ word w (4 * round + 2) ++ word w (4 * round + 3)
+
+abbrev pub add_round_key : List (List ℕ) → ℕ → List ℕ → List ℕ
+add_round_key w round s = sum s (round_key w round)
+
+-- Section 5.1: the state after `round` rounds, and then the last round, which doesn't mix the columns.
+
+unfoldable pub rounds : List (List ℕ) → ℕ → List ℕ → List ℕ
+rounds w zero input = add_round_key w 0 input
+rounds w (suc n) input = add_round_key w (suc n) (mix_columns (shift_rows (sub_bytes (rounds w n input))))
+
+unfoldable pub cipher : ℕ → List (List ℕ) → List ℕ → List ℕ
+cipher Nr w input = add_round_key w Nr (shift_rows (sub_bytes (rounds w (Nr - 1) input)))
+
+-- Section 5: a key of 4, 6 or 8 words has 10, 12 or 14 rounds, and needs 4 words for each and for the start.
+
+abbrev pub Nk : List ℕ → ℕ
+Nk key = length key / 4
+
+abbrev pub Nr : List ℕ → ℕ
+Nr key = Nk key + 6
+
+abbrev pub schedule : List ℕ → List (List ℕ)
+schedule key = key_expansion (Nk key) key (4 * (Nr key + 1))
+
+abbrev pub encrypt : List ℕ → List ℕ → List ℕ
+encrypt key input = cipher (Nr key) (schedule key) input
+
+-- Section 5.3.1
+
+unfoldable pub inv_shift_rows : List ℕ → List ℕ
+inv_shift_rows s = state (λ r c. at s r ((c + 4 - r) % 4))
+
+-- Section 5.3.2: INVSBOX switches the inputs and the outputs of SBOX, so it is the place of b among them.
+
+unfoldable pub sboxes : ℕ → List ℕ
+sboxes zero = []
+sboxes (suc n) = sboxes n ++ [ sbox n ]
+
+unfoldable pub place : ℕ → List ℕ → ℕ
+place _ [] = 0
+place b (x ∷ xs) = cond (eqb b x) 0 (suc (place b xs))
+
+unfoldable pub inv_sbox : ℕ → ℕ
+inv_sbox b = place b (sboxes 256)
+
+abbrev pub inv_sub_bytes : List ℕ → List ℕ
+inv_sub_bytes s = map inv_sbox s
+
+-- Section 5.3.3
+
+abbrev pub inv_mix : List ℕ → ℕ → List ℕ
+inv_mix s c = [ row 14 11 13 9 s c, row 9 14 11 13 s c, row 13 9 14 11 s c, row 11 13 9 14 s c ]
+
+unfoldable pub inv_mix_columns : List ℕ → List ℕ
+inv_mix_columns s = inv_mix s 0 ++ inv_mix s 1 ++ inv_mix s 2 ++ inv_mix s 3
+
+-- Section 5.3: the steps in the opposite order, from the last round key to the first.
+
+unfoldable pub inv_rounds : ℕ → List (List ℕ) → ℕ → List ℕ → List ℕ
+inv_rounds Nr w zero input = add_round_key w Nr input
+inv_rounds Nr w (suc n) input =
+    inv_mix_columns (add_round_key w (Nr - suc n) (inv_sub_bytes (inv_shift_rows (inv_rounds Nr w n input))))
+
+unfoldable pub inv_cipher : ℕ → List (List ℕ) → List ℕ → List ℕ
+inv_cipher Nr w input = add_round_key w 0 (inv_sub_bytes (inv_shift_rows (inv_rounds Nr w (Nr - 1) input)))
+
+abbrev pub decrypt : List ℕ → List ℕ → List ℕ
+decrypt key input = inv_cipher (Nr key) (schedule key) input

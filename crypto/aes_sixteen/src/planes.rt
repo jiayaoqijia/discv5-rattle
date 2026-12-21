@@ -1,0 +1,100 @@
+// Copyright 2026 The openssl-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The 8 planes, the two gates on them, and the way from bytes to bits and back.
+
+use std::marker::Model;
+use std::simd::u8x32;
+
+/// `specs.byte_at` is the byte whose bits are bit r of lane p in each plane.
+#[derive(Clone, Copy)]
+pub(crate) struct Planes {
+    pub p0: u8x32,
+    pub p1: u8x32,
+    pub p2: u8x32,
+    pub p3: u8x32,
+    pub p4: u8x32,
+    pub p5: u8x32,
+    pub p6: u8x32,
+    pub p7: u8x32,
+}
+
+impl Model for Planes {
+    ghost Value = { specs.Planes };
+    ghost Planes = {
+        λ p0 p1 p2 p3 p4 p5 p6 p7.
+          record { p0 = p0; p1 = p1; p2 = p2; p3 = p3; p4 = p4; p5 = p5; p6 = p6; p7 = p7 }
+    };
+}
+
+#[inline(always)]
+pub(crate) fn xor(a: u8x32, b: u8x32) -> u8x32
+    ensures { (r p : ℕ) → specs.bit result r p ≡ specs.xor (specs.bit a r p) (specs.bit b r p) }
+{
+    a ^ b
+}
+
+#[inline(always)]
+pub(crate) fn and(a: u8x32, b: u8x32) -> u8x32
+    ensures { (r p : ℕ) → specs.bit result r p ≡ (specs.bit a r p && specs.bit b r p) }
+{
+    a & b
+}
+
+#[inline(always)]
+pub(crate) fn not(a: u8x32) -> u8x32
+    ensures { (r p : ℕ) → r < 8 → p < 32 → specs.bit result r p ≡ specs.not (specs.bit a r p) }
+{
+    a ^ u8x32::splat(0xff)
+}
+
+/// Swaps the odd bits of each byte of `a` with the even ones of `b`.
+#[inline(always)]
+fn swap1(a: u8x32, b: u8x32) -> (u8x32, u8x32)
+    ensures first { (p : ℕ) → specs.bits result.0 p ≡ specs.evens (specs.bits a p) (specs.bits b p) }
+    ensures second { (p : ℕ) → specs.bits result.1 p ≡ specs.odds (specs.bits a p) (specs.bits b p) }
+{
+    let t = ((a >> u8x32::splat(1)) ^ b) & u8x32::splat(0x55);
+    (a ^ (t << u8x32::splat(1)), b ^ t)
+}
+
+/// The same with pairs of bits.
+#[inline(always)]
+fn swap2(a: u8x32, b: u8x32) -> (u8x32, u8x32)
+    ensures first { (p : ℕ) → specs.bits result.0 p ≡ specs.even_pairs (specs.bits a p) (specs.bits b p) }
+    ensures second { (p : ℕ) → specs.bits result.1 p ≡ specs.odd_pairs (specs.bits a p) (specs.bits b p) }
+{
+    let t = ((a >> u8x32::splat(2)) ^ b) & u8x32::splat(0x33);
+    (a ^ (t << u8x32::splat(2)), b ^ t)
+}
+
+/// The same with halves of a byte.
+#[inline(always)]
+fn swap4(a: u8x32, b: u8x32) -> (u8x32, u8x32)
+    ensures first { (p : ℕ) → specs.bits result.0 p ≡ specs.low_halves (specs.bits a p) (specs.bits b p) }
+    ensures second { (p : ℕ) → specs.bits result.1 p ≡ specs.high_halves (specs.bits a p) (specs.bits b p) }
+{
+    let t = ((a >> u8x32::splat(4)) ^ b) & u8x32::splat(0x0f);
+    (a ^ (t << u8x32::splat(4)), b ^ t)
+}
+
+/// Turns bytes into planes: bit r of plane k is bit k of vector r. The same once more leads back.
+#[inline(always)]
+pub(crate) fn turn(q: Planes) -> Planes
+    ensures into { (r h : ℕ) → r < 8 → h < 2 → specs.block result r h ≡ specs.half (specs.plane q r) h }
+    ensures back { (r h : ℕ) → r < 8 → h < 2 → specs.half (specs.plane result r) h ≡ specs.block q r h }
+{
+    let (a0, a1) = swap1(q.p0, q.p1);
+    let (a2, a3) = swap1(q.p2, q.p3);
+    let (a4, a5) = swap1(q.p4, q.p5);
+    let (a6, a7) = swap1(q.p6, q.p7);
+    let (b0, b2) = swap2(a0, a2);
+    let (b1, b3) = swap2(a1, a3);
+    let (b4, b6) = swap2(a4, a6);
+    let (b5, b7) = swap2(a5, a7);
+    let (p0, p4) = swap4(b0, b4);
+    let (p1, p5) = swap4(b1, b5);
+    let (p2, p6) = swap4(b2, b6);
+    let (p3, p7) = swap4(b3, b7);
+    Planes { p0, p1, p2, p3, p4, p5, p6, p7 }
+}

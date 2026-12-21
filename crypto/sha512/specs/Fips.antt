@@ -1,0 +1,193 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- SHA-512, SHA-384, SHA-512/224 and SHA-512/256, as FIPS 180-4 defines them. The section numbers are that document's.
+--
+-- A message is a list of bytes, and a word is a number below 2 ^ 64. This file is all that a reader
+-- has to compare with the standard: the code's contracts name nothing else.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use ltb
+from native.List use drop, get_or, length, replicate, take
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- Section 2.2.2: operations on words. In section 3.2, `+` is addition modulo 2 ^ 64.
+
+abbrev pub add : ℕ → ℕ → ℕ
+add x y = (x + y) % 2 ^ 64
+
+abbrev pub shr : ℕ → ℕ → ℕ
+shr n x = x / 2 ^ n
+
+abbrev pub rotr : ℕ → ℕ → ℕ
+rotr n x = bit_or (x / 2 ^ n) (x * 2 ^ (64 - n) % 2 ^ 64)
+
+abbrev pub complement : ℕ → ℕ
+complement x = 2 ^ 64 - 1 - x
+
+-- Section 4.1.3: the six functions.
+
+unfoldable pub ch : ℕ → ℕ → ℕ → ℕ
+ch x y z = bit_xor (bit_and x y) (bit_and (complement x) z)
+
+unfoldable pub maj : ℕ → ℕ → ℕ → ℕ
+maj x y z = bit_xor (bit_xor (bit_and x y) (bit_and x z)) (bit_and y z)
+
+unfoldable pub big_sigma0 : ℕ → ℕ
+big_sigma0 x = bit_xor (bit_xor (rotr 28 x) (rotr 34 x)) (rotr 39 x)
+
+unfoldable pub big_sigma1 : ℕ → ℕ
+big_sigma1 x = bit_xor (bit_xor (rotr 14 x) (rotr 18 x)) (rotr 41 x)
+
+unfoldable pub small_sigma0 : ℕ → ℕ
+small_sigma0 x = bit_xor (bit_xor (rotr 1 x) (rotr 8 x)) (shr 7 x)
+
+unfoldable pub small_sigma1 : ℕ → ℕ
+small_sigma1 x = bit_xor (bit_xor (rotr 19 x) (rotr 61 x)) (shr 6 x)
+
+-- Section 4.2.3: the constants. `proofs/Constants.antt` checks them against the cube roots of the
+-- first 80 primes.
+
+unfoldable pub k512 : List ℕ
+k512 = [ 0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+    0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+    0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+    0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+    0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+    0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+    0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+    0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+    0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+    0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+    0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+    0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+    0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817 ]
+
+-- Section 5.1.2: padding. In bits, `k` is the smallest solution of l + 1 + k = 896 modulo 1024. Our
+-- messages are whole bytes, so that is the 7 zero bits after the 1 in 0x80, and then `zeros` bytes.
+
+abbrev pub zeros : ℕ → ℕ
+zeros size = (239 - size % 128) % 128
+
+-- The 128-bit big-endian block that holds a message's length in bits.
+abbrev pub length_block : ℕ → List ℕ
+length_block bits = [ bits / 2 ^ 120 % 256, bits / 2 ^ 112 % 256, bits / 2 ^ 104 % 256, bits / 2 ^ 96 % 256,
+    bits / 2 ^ 88 % 256, bits / 2 ^ 80 % 256, bits / 2 ^ 72 % 256, bits / 2 ^ 64 % 256,
+    bits / 2 ^ 56 % 256, bits / 2 ^ 48 % 256, bits / 2 ^ 40 % 256, bits / 2 ^ 32 % 256,
+    bits / 2 ^ 24 % 256, bits / 2 ^ 16 % 256, bits / 2 ^ 8 % 256, bits % 256 ]
+
+unfoldable pub padding : ℕ → List ℕ
+padding size = 0x80 ∷ replicate (zeros size) 0 ++ length_block (8 * size)
+
+abbrev pub pad : List ℕ → List ℕ
+pad message = message ++ padding (length message)
+
+-- Section 5.2.2: the padded message is parsed into blocks of 128 bytes, and each into 16 words.
+
+abbrev pub block : List ℕ → ℕ → List ℕ
+block bytes i = take 128 (drop (128 * i) bytes)
+
+abbrev pub byte_at : List ℕ → ℕ → ℕ
+byte_at bytes i = get_or bytes i 0
+
+unfoldable pub word_at : List ℕ → ℕ → ℕ
+word_at bytes t =
+    byte_at bytes (8 * t) * 2 ^ 56
+      + byte_at bytes (8 * t + 1) * 2 ^ 48
+      + byte_at bytes (8 * t + 2) * 2 ^ 40
+      + byte_at bytes (8 * t + 3) * 2 ^ 32
+      + byte_at bytes (8 * t + 4) * 2 ^ 24
+      + byte_at bytes (8 * t + 5) * 2 ^ 16
+      + byte_at bytes (8 * t + 6) * 2 ^ 8
+      + byte_at bytes (8 * t + 7)
+
+-- Section 5.3: the initial hash values. `proofs/Constants.antt` checks these too.
+
+unfoldable pub iv384 : List ℕ
+iv384 = [ 0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
+    0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4 ]
+
+unfoldable pub iv512 : List ℕ
+iv512 = [ 0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+    0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179 ]
+
+unfoldable pub iv512_224 : List ℕ
+iv512_224 = [ 0x8c3d37c819544da2, 0x73e1996689dcd4d6, 0x1dfab7ae32ff9c82, 0x679dd514582f9fcf,
+    0x0f6d2b697bd44da8, 0x77e36f7304c48942, 0x3f9d85a86a1d36c8, 0x1112e6ad91d692a1 ]
+
+unfoldable pub iv512_256 : List ℕ
+iv512_256 = [ 0x22312194fc2bf72c, 0x9f555fa3c84c64c2, 0x2393b86b6f53b151, 0x963877195940eabd,
+    0x96283ee2a88effe3, 0xbe5e1e2553863992, 0x2b0199fc2c85b8aa, 0x0eb72ddc81c52ca2 ]
+
+-- Section 6.4.2, step 1: the message schedule. `schedule n m` is W_0 to W_(n - 1) for the block `m`.
+
+unfoldable pub expand : List ℕ → ℕ → ℕ
+expand w t =
+    add
+      (add (add (small_sigma1 (get_or w (t - 2) 0)) (get_or w (t - 7) 0))
+        (small_sigma0 (get_or w (t - 15) 0)))
+      (get_or w (t - 16) 0)
+
+unfoldable pub schedule : ℕ → List ℕ → List ℕ
+schedule zero _ = []
+schedule (suc t) m =
+    schedule t m ++ [ cond (ltb t 16) (word_at m t) (expand (schedule t m) t) ]
+
+-- Steps 2 and 3: 80 rounds on the working variables a to h, which start as the last hash value.
+
+unfoldable pub round : List ℕ → ℕ → ℕ → List ℕ
+round (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ []) k w =
+    let t1 : ℕ = add (add (add (add h (big_sigma1 e)) (ch e f g)) k) w in
+      let t2 : ℕ = add (big_sigma0 a) (maj a b c) in [ add t1 t2, a, b, c, add d t1, e, f, g ]
+round _ _ _ = []
+
+unfoldable pub rounds : ℕ → List ℕ → List ℕ → List ℕ
+rounds zero _ start = start
+rounds (suc t) w start = round (rounds t w start) (get_or k512 t 0) (get_or w t 0)
+
+-- Step 4: the next hash value.
+
+unfoldable pub sums : List ℕ → List ℕ → List ℕ
+sums (x ∷ xs) (y ∷ ys) = add x y ∷ sums xs ys
+sums _ _ = []
+
+unfoldable pub compress : List ℕ → List ℕ → List ℕ
+compress hash m = sums (rounds 80 (schedule 80 m) hash) hash
+
+-- The hash value after the first `n` blocks of `bytes`.
+unfoldable pub hash : List ℕ → List ℕ → ℕ → List ℕ
+hash iv _ zero = iv
+hash iv bytes (suc n) = compress (hash iv bytes n) (block bytes n)
+
+-- The digest is the last hash value, with each word's most significant byte first.
+
+unfoldable pub bytes_of : List ℕ → List ℕ
+bytes_of [] = []
+bytes_of (w ∷ ws) =
+    w / 2 ^ 56 % 256 ∷ w / 2 ^ 48 % 256 ∷ w / 2 ^ 40 % 256 ∷ w / 2 ^ 32 % 256 ∷ w / 2 ^ 24 % 256
+      ∷ w / 2 ^ 16 % 256 ∷ w / 2 ^ 8 % 256 ∷ w % 256 ∷ bytes_of ws
+
+unfoldable pub digest : List ℕ → List ℕ → List ℕ
+digest iv message = bytes_of (hash iv (pad message) (length (pad message) / 128))
+
+abbrev pub sha512 : List ℕ → List ℕ
+sha512 = digest iv512
+
+-- Sections 6.5 to 6.7: the others start elsewhere, and keep only the first bytes.
+
+abbrev pub sha384 : List ℕ → List ℕ
+sha384 message = take 48 (digest iv384 message)
+
+abbrev pub sha512_224 : List ℕ → List ℕ
+sha512_224 message = take 28 (digest iv512_224 message)
+
+abbrev pub sha512_256 : List ℕ → List ℕ
+sha512_256 message = take 32 (digest iv512_256 message)

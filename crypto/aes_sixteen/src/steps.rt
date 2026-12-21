@@ -1,0 +1,140 @@
+// Copyright 2026 The openssl-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The other steps of a round. Each works on whole planes, so it does the same to all 16 blocks.
+
+ghost { from std.List use map };
+
+use crate::planes::{Planes, xor};
+use std::simd::u8x32;
+
+#[inline(always)]
+fn row_shift(x: u8x32) -> u8x32
+    ensures { (r h : ℕ) → h < 2 → specs.line result r h ≡ specs.picked specs.false specs.shifted (specs.line x r h) }
+{
+    x.swizzle([
+        0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11, 16, 21, 26, 31, 20, 25, 30, 19,
+        24, 29, 18, 23, 28, 17, 22, 27,
+    ])
+}
+
+/// Turns each column by one byte.
+#[inline(always)]
+fn column_turn1(x: u8x32) -> u8x32
+    ensures { (r h : ℕ) → h < 2 → specs.line result r h ≡ specs.picked specs.false specs.turned1 (specs.line x r h) }
+{
+    x.swizzle([
+        1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12, 17, 18, 19, 16, 21, 22, 23, 20,
+        25, 26, 27, 24, 29, 30, 31, 28,
+    ])
+}
+
+/// Turns each column by two bytes.
+#[inline(always)]
+fn column_turn2(x: u8x32) -> u8x32
+    ensures { (r h : ℕ) → h < 2 → specs.line result r h ≡ specs.picked specs.false specs.turned2 (specs.line x r h) }
+{
+    x.swizzle([
+        2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 18, 19, 16, 17, 22, 23, 20, 21,
+        26, 27, 24, 25, 30, 31, 28, 29,
+    ])
+}
+
+#[inline(always)]
+pub(crate) fn shift_rows(s: Planes) -> Planes
+    ensures { (r h : ℕ) → h < 2 → specs.block result r h ≡ specs.shift_rows (specs.block s r h) }
+{
+    Planes {
+        p0: row_shift(s.p0),
+        p1: row_shift(s.p1),
+        p2: row_shift(s.p2),
+        p3: row_shift(s.p3),
+        p4: row_shift(s.p4),
+        p5: row_shift(s.p5),
+        p6: row_shift(s.p6),
+        p7: row_shift(s.p7),
+    }
+}
+
+#[inline(always)]
+fn turn1(s: Planes) -> Planes
+    ensures { (r h : ℕ) → h < 2 → specs.block result r h ≡ specs.picked 0 specs.turned1 (specs.block s r h) }
+{
+    Planes {
+        p0: column_turn1(s.p0),
+        p1: column_turn1(s.p1),
+        p2: column_turn1(s.p2),
+        p3: column_turn1(s.p3),
+        p4: column_turn1(s.p4),
+        p5: column_turn1(s.p5),
+        p6: column_turn1(s.p6),
+        p7: column_turn1(s.p7),
+    }
+}
+
+#[inline(always)]
+fn turn2(s: Planes) -> Planes
+    ensures { (r h : ℕ) → h < 2 → specs.block result r h ≡ specs.picked 0 specs.turned2 (specs.block s r h) }
+{
+    Planes {
+        p0: column_turn2(s.p0),
+        p1: column_turn2(s.p1),
+        p2: column_turn2(s.p2),
+        p3: column_turn2(s.p3),
+        p4: column_turn2(s.p4),
+        p5: column_turn2(s.p5),
+        p6: column_turn2(s.p6),
+        p7: column_turn2(s.p7),
+    }
+}
+
+/// The sum of each two bytes.
+#[inline(always)]
+fn add(s: Planes, t: Planes) -> Planes
+    ensures { (r h : ℕ) → specs.block result r h ≡ specs.sum (specs.block s r h) (specs.block t r h) }
+{
+    Planes {
+        p0: xor(s.p0, t.p0),
+        p1: xor(s.p1, t.p1),
+        p2: xor(s.p2, t.p2),
+        p3: xor(s.p3, t.p3),
+        p4: xor(s.p4, t.p4),
+        p5: xor(s.p5, t.p5),
+        p6: xor(s.p6, t.p6),
+        p7: xor(s.p7, t.p7),
+    }
+}
+
+#[inline(always)]
+pub(crate) fn add_round_key(s: Planes, key: &Planes) -> Planes
+    ensures { (r h : ℕ) → specs.block result r h ≡ specs.sum (specs.block s r h) (specs.block key.now r h) }
+{
+    add(s, *key)
+}
+
+/// XTIMES of each byte: the bits go up by one place, and the one that falls out adds 0x1b.
+#[inline(always)]
+fn double(s: Planes) -> Planes
+    ensures { (r h : ℕ) → specs.block result r h ≡ map specs.xtimes (specs.block s r h) }
+{
+    Planes {
+        p0: s.p7,
+        p1: xor(s.p0, s.p7),
+        p2: s.p1,
+        p3: xor(s.p2, s.p7),
+        p4: xor(s.p3, s.p7),
+        p5: s.p4,
+        p6: s.p5,
+        p7: s.p6,
+    }
+}
+
+/// With the bytes a, b, c and d of a column, the first one becomes 2 • (a + b) + b + (c + d), and so on.
+#[inline(always)]
+pub(crate) fn mix_columns(s: Planes) -> Planes
+    ensures { (r h : ℕ) → h < 2 → specs.block result r h ≡ specs.mix_columns (specs.block s r h) }
+{
+    let next = turn1(s);
+    let pairs = add(s, next);
+    add(double(pairs), add(next, turn2(pairs)))
+}

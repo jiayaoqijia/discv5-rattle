@@ -1,0 +1,19 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the loop of Expand keeps. No contract mentions it.
+
+from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌<◌
+from Rattle.hkdf_sha2.specs.Rfc use blocks, t
+from native.List use length, take
+from std.List use List
+from std.Path use ◌≡◌
+
+-- After `n` blocks: `done` bytes of `okm` are written, `prev` is the last block, and no block was needless.
+pub record Filled (HMAC : List ℕ → List ℕ → List ℕ) (HashLen : ℕ) (prk info : List ℕ) (n done : ℕ)
+    (prev okm : List ℕ) : Type 0 where
+  pub count : done ≡ min (HashLen * n) (length okm)
+  pub needed : HashLen * n < length okm + HashLen
+  pub last : 0 < n → prev ≡ t HMAC prk info n
+  pub size : length (blocks HMAC prk info n) ≡ HashLen * n
+  pub written : take done okm ≡ take done (blocks HMAC prk info n)

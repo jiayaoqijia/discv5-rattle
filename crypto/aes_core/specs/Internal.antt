@@ -1,0 +1,99 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- How the code keeps bytes in words, what an expanded key is, and what the contracts of the steps inside this crate
+-- say.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+from Rattle.aes_core.specs.Fips use Nr, schedule
+from native.List use take
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- Byte j of a 64-bit word, from the least significant one, and all 8 of them.
+
+unfoldable pub byte : ℕ → ℕ → ℕ
+byte j w = w / 2 ^ (8 * j) % 2 ^ 8
+
+abbrev pub bytes : ℕ → List ℕ
+bytes w = [ byte 0 w, byte 1 w, byte 2 w, byte 3 w, byte 4 w, byte 5 w, byte 6 w, byte 7 w ]
+
+abbrev pub bytes4 : ℕ → List ℕ
+bytes4 w = [ byte 0 w, byte 1 w, byte 2 w, byte 3 w ]
+
+-- The word whose 8 bytes are all m.
+abbrev pub rep : ℕ → ℕ
+rep m = m * 0x0101010101010101
+
+-- The key schedule as words of 4 bytes: each 64-bit word of it holds two.
+
+abbrev pub words : List ℕ → List (List ℕ)
+words [] = []
+words (k ∷ ks) = bytes4 k ∷ [ byte 4 k, byte 5 k, byte 6 k, byte 7 k ] ∷ words ks
+
+-- `rd_key` and `rounds` are what AES_KEY holds for `key`: as many rounds as the standard has for a key of that length,
+-- and the standard's key schedule. The last places of `rd_key` are unused for a shorter key.
+
+pub record Holds (key rd_key : List ℕ) (rounds : ℕ) : Type 0 where
+  pub number : rounds ≡ Nr key
+  pub keys : words (take (2 * (rounds + 1)) rd_key) ≡ schedule key
+
+-- What the functions on 8 bytes do to each of them.
+
+unfoldable pub rot1 : ℕ → ℕ
+rot1 y = bit_or (bit_and y 0xfe / 2) (bit_and y 1 * 2 ^ 7)
+
+unfoldable pub mul2 : ℕ → ℕ → ℕ → ℕ
+mul2 hi a b =
+    let r : ℕ = bit_and a b in
+      bit_xor (bit_xor r (bit_and r hi / 2))
+        (bit_and (bit_xor (bit_and (a * 2 % 2 ^ 8) b) (bit_and (b * 2 % 2 ^ 8) a)) hi)
+
+unfoldable pub twice2 : ℕ → ℕ → ℕ
+twice2 hi a = let r : ℕ = bit_and a hi in bit_xor (bit_or r (r / 2)) (bit_and (a * 2 % 2 ^ 8) hi)
+
+unfoldable pub mul4 : ℕ → ℕ → ℕ → ℕ
+mul4 a s b =
+    let r : ℕ = mul2 0xaa a b in
+    let t : ℕ = mul2 0xaa s b in
+      bit_xor (bit_xor r (bit_and (bit_xor (t * 2 ^ 2 % 2 ^ 8) t) 0xcc)) (twice2 0x22 (bit_and r 0xcc / 2 ^ 2))
+
+unfoldable pub swap : ℕ → ℕ
+swap x = bit_or (bit_and x 0xcc / 2 ^ 2) (bit_and x 0x33 * 2 ^ 2)
+
+unfoldable pub invert : ℕ → ℕ
+invert x =
+    let a1 : ℕ = bit_xor x (bit_and x 0xf0 / 2 ^ 4) in
+    let norm : ℕ = mul4 x (swap x) a1 in
+    let a5 : ℕ = twice2 0xa0 norm in
+    let a4 : ℕ = bit_and a5 0xc0 in
+    let b4 : ℕ = bit_or (bit_xor a4 (bit_and (a5 * 2 ^ 2 % 2 ^ 8) 0xc0)) (twice2 0x20 (a4 / 2 ^ 2)) in
+    let a3 : ℕ = bit_and (bit_xor norm (b4 / 2 ^ 4)) 0x0f in
+    let a2 : ℕ = bit_xor a3 (bit_and a3 0x0c / 2 ^ 2) in
+    let c4 : ℕ = mul2 0x0a a3 a2 in
+    let d4 : ℕ = bit_and (bit_xor c4 (twice2 0x08 c4 / 2 ^ 2)) 0x03 in
+    let e4 : ℕ = bit_xor d4 (bit_and d4 0x02 / 2) in
+    let b3 : ℕ = mul2 0x0a a2 (bit_or e4 (e4 * 2 ^ 2)) in mul4 a1 (swap a1) (bit_or b3 (b3 * 2 ^ 4))
+
+unfoldable pub linear : (m0 m1 m2 m3 m4 m5 m6 m7 : ℕ) → ℕ → ℕ
+linear m0 m1 m2 m3 m4 m5 m6 m7 y0 =
+    let y1 : ℕ = rot1 y0 in
+    let y2 : ℕ = rot1 y1 in
+    let y3 : ℕ = rot1 y2 in
+    let y4 : ℕ = rot1 y3 in
+    let y5 : ℕ = rot1 y4 in
+    let y6 : ℕ = rot1 y5 in
+    let y7 : ℕ = rot1 y6 in
+      bit_xor (bit_xor (bit_xor (bit_xor (bit_xor (bit_xor (bit_xor (bit_and y0 m0) (bit_and y1 m1)) (bit_and y2 m2))
+        (bit_and y3 m3)) (bit_and y4 m4)) (bit_and y5 m5)) (bit_and y6 m6)) (bit_and y7 m7)
+
+abbrev pub sub8 : ℕ → ℕ
+sub8 b =
+    bit_xor
+      (linear 0x39 0x3f 0 0x97 0x9b 0x3c 0xdd 0x72 (invert (linear 0xdd 0x57 0x1c 0x4a 0x42 0x64 0xe0 0 b)))
+      0x63
+
+abbrev pub inv_sub8 : ℕ → ℕ
+inv_sub8 b =
+    linear 0xb5 0x40 0x80 0x16 0xeb 0x97 0xfb 0x7d
+      (invert (linear 0xfd 0x5e 0xf3 0xf5 0x78 0x77 0x15 0xa5 (bit_xor b 0x63)))

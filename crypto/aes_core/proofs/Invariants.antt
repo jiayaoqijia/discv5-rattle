@@ -1,0 +1,47 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
+from Rattle.aes_core.crate.given use key-KeyExpansion-given, rounds-Cipher-given, rounds-InvCipher-given
+from Rattle.aes_core.specs.Fips use inv_rounds, key_expansion, power, rounds
+from Rattle.aes_core.specs.Internal use bytes, words
+from native.List use get_or, take
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub rounds-Cipher {𝓁} : rounds-Cipher-given {𝓁, _}
+rounds-Cipher = record {
+  loop-i = λ now.
+    (1 ≤ now.i)
+    × (now.i - 1 ≤ now.nr - 1)
+    × (bytes now.s0 ++ bytes now.s1 ≡ rounds (words now.w.now) (now.i - 1) now.inp.now);
+  loop-i-measure = λ now. now.nr - now.i;
+}
+
+abbrev pub rounds-InvCipher {𝓁} : rounds-InvCipher-given {𝓁, _}
+rounds-InvCipher = record {
+  loop-i = λ now.
+    (now.i ≤ now.nr)
+    × (now.nr - now.i ≤ now.nr - 1)
+    × (bytes now.s0 ++ bytes now.s1 ≡ inv_rounds now.nr (words now.w.now) (now.nr - now.i) now.inp.now);
+  loop-i-measure = λ now. now.i;
+}
+
+-- The round constant is the one for the next multiple of n, where a key has n words of 64 bits.
+
+abbrev pub key-KeyExpansion {𝓁} : key-KeyExpansion-given {𝓁, _}
+key-KeyExpansion = record {
+  load = λ now.
+    (now.i ≤ now.n) × (words (take now.i now.w.old) ≡ key_expansion now.nk now.key.now (2 * now.i));
+  load-measure = λ now. now.n - now.i;
+  expand = λ now.
+    (now.n ≤ now.i)
+    × (now.i ≤ 2 * (now.nr + 1))
+    × (words (take now.i now.w.old) ≡ key_expansion now.nk now.key.now (2 * now.i))
+    × (get_or now.w.old (now.i - 1) 0 ≡ now.prev)
+    × (now.rcon ≡ power 2 ((now.i + now.n - 1) / now.n - 1));
+  expand-measure = λ now. (now.nr + 1) * 2 - now.i;
+}

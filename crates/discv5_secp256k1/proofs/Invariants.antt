@@ -1,0 +1,77 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.discv5_secp256k1.crate.given use
+    base-mul-given, ecdsa-compress-given, ecdsa-expand-given, ecdsa-halves-given, ecdsa-join-given, limbs-add-given,
+    limbs-from_bytes-given, limbs-multiply-given, limbs-sub-given, limbs-to_bytes-given, multiples-add_multiples-given,
+    multiples-digits-given, multiples-multiples-given, scalar-impl-Scalar-invert-given, scalar-impl-Scalar-mul-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌-◌, ◌≡◌, ◌≤◌, ◌<◌
+
+abbrev pub limbs-add {𝓁} : limbs-add-given {𝓁, _}
+limbs-add = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 4 - now.i; }
+
+abbrev pub limbs-sub {𝓁} : limbs-sub-given {𝓁, _}
+limbs-sub = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 4 - now.i; }
+
+abbrev pub limbs-multiply {𝓁} : limbs-multiply-given {𝓁, _}
+limbs-multiply = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 4 - now.i;
+  loop-j = λ now. now.i < 4;
+  loop-j-measure = λ now. 4 - now.j;
+}
+
+abbrev pub limbs-from_bytes {𝓁} : limbs-from_bytes-given {𝓁, _}
+limbs-from_bytes = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 32 - now.i; }
+
+abbrev pub limbs-to_bytes {𝓁} : limbs-to_bytes-given {𝓁, _}
+limbs-to_bytes = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 32 - now.i; }
+
+abbrev pub base-mul {𝓁} : base-mul-given {𝓁, _}
+base-mul = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 4 - now.i; }
+
+abbrev pub scalar-impl-Scalar-mul {𝓁} : scalar-impl-Scalar-mul-given {𝓁, _}
+scalar-impl-Scalar-mul = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 4 - now.i;
+  loop-j = λ now. now.i < 4;
+  loop-j-measure = λ now. 4 - now.j;
+  loop-j-2 = λ now. (1 ≤ now.j) × (now.i < 4);
+  loop-j-2-measure = λ now. 4 - now.j;
+}
+
+abbrev pub scalar-impl-Scalar-invert {𝓁} : scalar-impl-Scalar-invert-given {𝓁, _}
+scalar-impl-Scalar-invert = record { loop-i = λ now. now.i ≤ 256; loop-i-measure = λ now. now.i; }
+
+abbrev pub multiples-digits {𝓁} : multiples-digits-given {𝓁, _}
+multiples-digits = record {
+  loop-at = λ now. ⊤;
+  loop-at-measure = λ now. 260 - now.at;
+  loop-i = λ now. now.at < 260;
+  loop-i-measure = λ now. 5 - now.i;
+}
+
+abbrev pub multiples-multiples {𝓁} : multiples-multiples-given {𝓁, _}
+multiples-multiples = record { loop-i = λ now. 1 ≤ now.i; loop-i-measure = λ now. 8 - now.i; }
+
+abbrev pub multiples-add_multiples {𝓁} : multiples-add_multiples-given {𝓁, _}
+multiples-add_multiples = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 4 - now.i;
+  loop-at = λ now. ⊤;
+  loop-at-measure = λ now. now.at;
+  loop-i-2 = λ now. ⊤;
+  loop-i-2-measure = λ now. 4 - now.i;
+}
+
+abbrev pub ecdsa-join {𝓁} : ecdsa-join-given {𝓁, _}
+ecdsa-join = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 32 - now.i; }
+
+abbrev pub ecdsa-halves {𝓁} : ecdsa-halves-given {𝓁, _}
+ecdsa-halves = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 32 - now.i; }
+
+abbrev pub ecdsa-compress {𝓁} : ecdsa-compress-given {𝓁, _}
+ecdsa-compress = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 32 - now.i; }
+
+abbrev pub ecdsa-expand {𝓁} : ecdsa-expand-given {𝓁, _}
+ecdsa-expand = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 32 - now.i; }

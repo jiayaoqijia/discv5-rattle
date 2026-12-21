@@ -1,0 +1,35 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- HMAC, as section 4 of FIPS 198-1 defines it, for any hash function `H` with blocks of `B` bytes.
+--
+-- A key and a text are lists of bytes. This file, and the standards of the hash functions, are all that a reader
+-- has to compare with the code's contracts.
+
+from Prim.Native.Nat use bit_xor, ℕ, ◌-◌
+from native.Bool use leb
+from native.List use length, replicate
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- Steps 1 to 3: the key K0 has B bytes. A longer key is hashed, and a shorter one gets zeros at its end.
+
+abbrev pub filled : ℕ → List ℕ → List ℕ
+filled B key = key ++ replicate (B - length key) 0
+
+unfoldable pub key0 : (List ℕ → List ℕ) → ℕ → List ℕ → List ℕ
+key0 H B key = filled B (cond (leb (length key) B) key (H key))
+
+-- The exclusive or with ipad or opad, which are B times the same byte.
+
+unfoldable pub each_xor : ℕ → List ℕ → List ℕ
+each_xor _ [] = []
+each_xor pad (byte ∷ bytes) = bit_xor byte pad ∷ each_xor pad bytes
+
+-- Steps 4 to 9: H ((K0 ⊕ opad) ‖ H ((K0 ⊕ ipad) ‖ text)).
+
+unfoldable pub mac : (List ℕ → List ℕ) → List ℕ → List ℕ → List ℕ
+mac H k0 text = H (each_xor 0x5c k0 ++ H (each_xor 0x36 k0 ++ text))
+
+abbrev pub hmac : (List ℕ → List ℕ) → ℕ → List ℕ → List ℕ → List ℕ
+hmac H B key text = mac H (key0 H B key) text

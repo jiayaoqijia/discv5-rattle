@@ -1,0 +1,199 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Lemmas on the blocks of the counter mode, for any block cipher.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.aes_core.specs.Fips use sum
+from Rattle.aes_ctr.specs.Nist use blocks, counter, ctr
+from Rattle.core.specs.Numbers.Bits use of_big_endian
+from native.List use
+    drop, drop-drop, drop-take, drop_left, drop_of_length-le, get_elem?, length, length-append, length-drop,
+    length-take, set, take, take-append-drop, take-take, take_left, take_of_length-le
+from std.List use List, [], append-nil, append_assoc, zip_with, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Adding the key stream
+
+-- `l` with its first j bytes added to those of k.
+abbrev pub mixed : List ℕ → List ℕ → ℕ → List ℕ
+mixed l k j = sum (take j l) k ++ drop j l
+
+pub mixed-step : (l k : List ℕ) (j v s : ℕ) → get_elem? (mixed l k j) j ≡ some v → get_elem? k j ≡ some s →
+    set (mixed l k j) j (bit_xor v s) ≡ mixed l k (suc j)
+unfolding sum
+mixed-step [] k zero v s is_v is_s = absurd (none-ne-some v is_v)
+mixed-step [] k (suc j) v s is_v is_s = absurd (none-ne-some v is_v)
+mixed-step (x ∷ l) [] j v s is_v is_s = absurd (none-ne-some s is_s)
+mixed-step (x ∷ l) (y ∷ k) zero v s is_v is_s =
+    ap₂ (λ a b. bit_xor a b ∷ l) (sym (some-injective _ _ is_v)) (sym (some-injective _ _ is_s))
+mixed-step (x ∷ l) (y ∷ k) (suc j) v s is_v is_s = ap (λ r. bit_xor x y ∷ r) (mixed-step l k j v s is_v is_s)
+
+pub mixed-all : (l k : List ℕ) (j : ℕ) → length l ≤ j → mixed l k j ≡ sum l k
+mixed-all l k j all =
+    ap₂ (λ a b. sum a k ++ b) (take_of_length-le l all) (drop_of_length-le l all) ∙ append-nil (sum l k)
+
+-- The same for n bytes at once
+pub mixed-part : (l k : List ℕ) (j n m : ℕ) → m ≡ j + n → m ≤ length l → m ≤ length k →
+    take j (mixed l k j) ++ zip_with bit_xor (take n (drop j (mixed l k j))) (take n (drop j k)) ++ drop m (mixed l k j)
+      ≡ mixed l k m
+unfolding sum zip_with
+mixed-part l k zero zero zero is in_l in_k = refl
+mixed-part l k zero zero (suc m) is in_l in_k = absurd (omega is)
+mixed-part l k zero (suc n) zero is in_l in_k = absurd (omega is)
+mixed-part l [] zero (suc n) (suc m) is in_l in_k = absurd (omega in_k)
+mixed-part [] k zero (suc n) (suc m) is in_l in_k = absurd (omega in_l)
+mixed-part (x ∷ l) (y ∷ k) zero (suc n) (suc m) is in_l in_k =
+    ap (λ r. bit_xor x y ∷ r) (mixed-part l k zero n m (omega is) (omega in_l) (omega in_k))
+mixed-part l k (suc j) n zero is in_l in_k = absurd (omega is)
+mixed-part l [] (suc j) n (suc m) is in_l in_k = absurd (omega in_k)
+mixed-part [] k (suc j) n (suc m) is in_l in_k = absurd (omega in_l)
+mixed-part (x ∷ l) (y ∷ k) (suc j) n (suc m) is in_l in_k =
+    ap (λ r. bit_xor x y ∷ r) (mixed-part l k j n m (omega is) (omega in_l) (omega in_k))
+
+-- ---- Several blocks
+
+-- n counter blocks, each encrypted
+pub stream : (List ℕ → List ℕ) → List ℕ → (n j : ℕ) → List ℕ
+stream C first zero j = []
+stream C first (suc n) j = C (counter first j) ++ stream C first n (suc j)
+
+-- A text is that if its blocks are.
+pub stream-is : (C : List ℕ → List ℕ) (first S : List ℕ) (n j : ℕ) → length S ≡ 16 * n →
+    ((i : ℕ) → i < n → take 16 (drop (16 * i) S) ≡ C (counter first (j + i))) → S ≡ stream C first n j
+unfolding stream
+stream-is C first [] zero j size is = refl
+stream-is C first (x ∷ S) zero j size is = absurd (omega size)
+stream-is C first S (suc n) j size is =
+    sym (take-append-drop 16 S)
+    ∙ ap₂ (λ a b. a ++ b) (is 0 omega ∙ ap (λ m. C (counter first m)) omega)
+        (stream-is C first (drop 16 S) n (suc j) (omega (length-drop 16 S, size)) (λ i below.
+          ap (take 16) (drop-drop (16 * i) 16 S ∙ ap (λ m. drop m S) omega)
+          ∙ is (suc i) (omega below)
+          ∙ ap (λ m. C (counter first m)) omega))
+
+sum-after : (X a b : List ℕ) → sum X (a ++ b) ≡ sum (take (length a) X) a ++ sum (drop (length a) X) b
+unfolding sum
+sum-after X [] b = refl
+sum-after [] (y ∷ a) b = refl
+sum-after (x ∷ X) (y ∷ a) b = ap (λ r. bit_xor x y ∷ r) (sum-after X a b)
+
+-- Adding them to a text of at most n blocks gives those blocks.
+pub added : (C : List ℕ → List ℕ) (first X : List ℕ) (n j : ℕ) → length X ≤ 16 * n →
+    ((i : ℕ) → i < n → length (C (counter first (j + i))) ≡ 16) →
+    sum X (stream C first n j) ≡ blocks C first n j X
+unfolding blocks stream sum
+added C first [] zero j fits sizes = refl
+added C first (x ∷ X) zero j fits sizes = absurd (omega fits)
+added C first X (suc n) j fits sizes =
+    let c : List ℕ = C (counter first j) in
+    let size : length c ≡ 16 = ap (λ m. length (C (counter first m))) omega ∙ sizes 0 omega in
+      sum-after X c (stream C first n (suc j))
+      ∙ ap (λ m. sum (take m X) c ++ sum (drop m X) (stream C first n (suc j))) size
+      ∙ ap (λ r. sum (take 16 X) c ++ r)
+          (added C first (drop 16 X) n (suc j) (omega (length-drop 16 X, fits)) (λ i below.
+            ap (λ m. length (C (counter first m))) omega ∙ sizes (suc i) (omega below)))
+
+-- n blocks, and then m more
+more : (C : List ℕ → List ℕ) (first : List ℕ) (n m j : ℕ) (X : List ℕ) →
+    blocks C first (n + m) j X ≡ blocks C first n j X ++ blocks C first m (j + n) (drop (16 * n) X)
+unfolding blocks
+more C first zero m j X =
+    ap₂ (λ m j. blocks C first m j X) {x = 0 + m} {y = m} omega omega
+more C first (suc n) m j X =
+    let first_one : List ℕ = sum (take 16 X) (C (counter first j)) in
+      ap (λ n. blocks C first n j X) {x = suc n + m} {y = suc (n + m)} omega
+      ∙ ap (λ r. first_one ++ r)
+          (more C first n m (suc j) (drop 16 X)
+          ∙ ap (λ r. blocks C first n (suc j) (drop 16 X) ++ r)
+              (ap₂ (blocks C first m) {x = suc j + n} {y = j + suc n} omega
+                (drop-drop (16 * n) 16 X ∙ ap (λ m. drop m X) omega)))
+      ∙ sym (append_assoc first_one _ _)
+
+-- The blocks after the end of a text are empty.
+empty : (C : List ℕ → List ℕ) (first : List ℕ) (n j : ℕ) → blocks C first n j [] ≡ []
+unfolding blocks sum
+empty C first zero j = refl
+empty C first (suc n) j = empty C first n (suc j)
+
+-- What n blocks give of a text depends on those blocks alone.
+cut : (C : List ℕ → List ℕ) (first : List ℕ) (n j : ℕ) (X : List ℕ) →
+    blocks C first n j (take (16 * n) X) ≡ blocks C first n j X
+unfolding blocks
+cut C first zero j X = refl
+cut C first (suc n) j X =
+    ap₂ (λ a b. sum a (C (counter first j)) ++ b)
+      (take-take 16 (16 * suc n) X ∙ ap (λ m. take m X) {y = 16} omega)
+      (ap (blocks C first n (suc j)) (drop-take 16 (16 * suc n) X ∙ ap (λ m. take m (drop 16 X)) {y = 16 * n} omega)
+      ∙ cut C first n (suc j) (drop 16 X))
+
+-- ---- The loop
+
+-- The first i blocks are done, and the rest is as it was.
+abbrev pub Done : (List ℕ → List ℕ) → List ℕ → ℕ → (old now : List ℕ) → Type 0
+Done C first i old now = now ≡ blocks C first i 0 old ++ drop (16 * i) old
+
+-- The next n blocks are done if their counter blocks were encrypted and added to the m bytes that are left, up to 16 n.
+pub next : (C : List ℕ → List ℕ) (first old now new S : List ℕ) (i n m : ℕ) → Done C first i old now →
+    length now ≡ length old → 16 * i ≤ length old → length S ≡ 16 * n →
+    ((q : ℕ) → q < n → take 16 (drop (16 * q) S) ≡ C (counter first (i + q))) →
+    ((m ≡ 16 * n) × (16 * i + m ≤ length old)) ⊎ ((m ≤ 16 * n) × (16 * i + m ≡ length old)) →
+    new ≡ take (16 * i) now ++ (sum (take m (drop (16 * i) now)) S ++ drop m (drop (16 * i) now)) →
+    Done C first (i + n) old new
+next C first old now new S i n m done same in_old size is_S way is =
+    let f : List ℕ = blocks C first i 0 old in
+    let r : List ℕ = drop (16 * i) old in
+    let long : length f ≡ 16 * i = omega (length-append f r, ap length done, same, length-drop (16 * i) old, in_old) in
+    let before : take (16 * i) now ≡ f = ap₂ take (sym long) done ∙ take_left f r in
+    let after : drop (16 * i) now ≡ r = ap₂ drop (sym long) done ∙ drop_left f r in
+    let part : take m r ≡ take (16 * n) r =
+      elim way [
+        | inl full ↦ ap (λ m. take m r) full.0
+        | inr end ↦
+          let short : length r ≤ m = omega (length-drop (16 * i) old, end.1) in
+            take_of_length-le r short ∙ sym (take_of_length-le r {i = 16 * n} (omega (short, end.0)))
+      ] in
+    let left : drop m r ≡ drop (16 * (i + n)) old =
+      elim way [
+        | inl full ↦ drop-drop m (16 * i) old ∙ ap (λ m. drop m old) (omega full.0)
+        | inr end ↦
+          drop-drop m (16 * i) old
+          ∙ drop_of_length-le old {i = 16 * i + m} (omega end.1)
+          ∙ sym (drop_of_length-le old {i = 16 * (i + n)} (omega (end.0, end.1)))
+      ] in
+    let sizes : (q : ℕ) → q < n → length (C (counter first (i + q))) ≡ 16 =
+      λ q below.
+        ap length (sym (is_S q below))
+        ∙ omega (length-take 16 (drop (16 * q) S), length-drop (16 * q) S, size, below) in
+    let from : i ≡ 0 + i = omega in
+    let new_blocks : sum (take m r) S ≡ blocks C first n (0 + i) r =
+      ap₂ sum part (stream-is C first S n i size is_S)
+      ∙ added C first (take (16 * n) r) n i (omega (length-take (16 * n) r)) sizes
+      ∙ cut C first n i r
+      ∙ ap (λ j. blocks C first n j r) from in
+      is
+      ∙ ap₂ (λ a d. a ++ (sum (take m d) S ++ drop m d)) before after
+      ∙ ap₂ (λ a b. f ++ (a ++ b)) new_blocks left
+      ∙ sym (append_assoc f (blocks C first n (0 + i) r) (drop (16 * (i + n)) old))
+      ∙ ap (λ a. a ++ drop (16 * (i + n)) old) (sym (more C first i n 0 old))
+
+-- All of the input is done.
+pub finished : (C : List ℕ → List ℕ) (first old new : List ℕ) (i : ℕ) → Done C first i old new → length old ≤ 16 * i →
+    new ≡ ctr C first old
+finished C first old new i done all =
+    let n : ℕ = (length old + 15) / 16 in
+    let m : ℕ = i - n in
+      done
+      ∙ ap (λ d. blocks C first i 0 old ++ d) (drop_of_length-le old all)
+      ∙ append-nil (blocks C first i 0 old)
+      ∙ ap (λ i. blocks C first i 0 old) {y = n + m} (omega all)
+      ∙ more C first n m 0 old
+      ∙ ap (λ d. blocks C first n 0 old ++ blocks C first m (0 + n) d) (drop_of_length-le old {i = 16 * n} omega)
+      ∙ ap (λ d. blocks C first n 0 old ++ d) (empty C first m (0 + n))
+      ∙ append-nil (blocks C first n 0 old)
+
+pub next-counter : (first : List ℕ) (c j n : ℕ) → c ≡ (of_big_endian first + j) % 2 ^ 128 →
+    (c + n) % 2 ^ 128 ≡ (of_big_endian first + (j + n)) % 2 ^ 128
+next-counter first c j n is = omega is

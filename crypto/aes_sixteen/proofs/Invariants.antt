@@ -1,0 +1,47 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the loops keep, and why they end.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.aes_core.specs.Fips use rounds, schedule
+from Rattle.aes_core.specs.Internal use bytes
+from Rattle.aes_sixteen.crate.given use impl-AES_PLANES-new-given, encrypt_vectors-given, joined-given
+from Rattle.aes_sixteen.specs.Layout use HoldsPlanes, block, half, none
+from native.List use drop, get_or, length, take
+from std.List use List, [], ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub impl-AES_PLANES-new {𝓁} : impl-AES_PLANES-new-given {𝓁, _}
+impl-AES_PLANES-new = record {
+  loop-i = λ now.
+    (1 ≤ now.i)
+    × (now.i ≤ now.key.now.rounds + 1)
+    × ((i r h : ℕ) → i < now.i → r < 8 → h < 2 →
+        block (get_or now.keys i none) r h
+        ≡ bytes (get_or now.key.now.rd_key (2 * i) 0) ++ bytes (get_or now.key.now.rd_key (2 * i + 1) 0));
+  loop-i-measure = λ now. now.key.rounds + 1 - now.i;
+}
+
+abbrev pub encrypt_vectors {𝓁} : encrypt_vectors-given {𝓁, _}
+encrypt_vectors = record {
+  loop-i = λ now.
+    (1 ≤ now.i)
+    × (now.i - 1 ≤ now.key.now.rounds - 1)
+    × ((k : List ℕ) → HoldsPlanes k now.key.now.keys now.key.now.rounds →
+        (r h : ℕ) → r < 8 → h < 2 →
+          block now.s r h ≡ rounds (schedule k) (now.i - 1) (half (take 32 (drop (32 * r) now.inp.now)) h));
+  loop-i-measure = λ now. now.key.rounds - now.i;
+}
+
+abbrev pub joined {𝓁} : joined-given {𝓁, _}
+joined = record {
+  loop-r = λ now.
+    (now.r ≤ 8)
+    × (length now.out ≡ 256)
+    × ((q : ℕ) → q < now.r → take 32 (drop (32 * q) now.out) ≡ get_or now.v.now q []);
+  loop-r-measure = λ now. 8 - now.r;
+}

@@ -1,0 +1,64 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Lemmas on the exclusive or with ipad and opad, a byte at a time, and on filling up a key.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.hmac_sha2.specs.Fips use each_xor, filled, key0
+from native.Bool use leb
+from native.List use get_elem?, length, set, take, take_of_length-le
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+written : (l : List ℕ) (i x : ℕ) → i < length l → take (suc i) (set l i x) ≡ take i l ++ [ x ]
+written [] i x below = absurd omega
+written (y ∷ l) zero x below = refl
+written (y ∷ l) (suc i) x below = ap (λ rest. y ∷ rest) (written l i x omega)
+
+read-next : (l : List ℕ) (i x : ℕ) → get_elem? l i ≡ some x → take (suc i) l ≡ take i l ++ [ x ]
+read-next [] i x is = absurd cc
+read-next (y ∷ l) zero x is = cc
+read-next (y ∷ l) (suc i) x is = ap (λ rest. y ∷ rest) (read-next l i x is)
+
+each_xor-append : (pad : ℕ) (xs ys : List ℕ) →
+    each_xor pad (xs ++ ys) ≡ each_xor pad xs ++ each_xor pad ys
+unfolding each_xor
+each_xor-append pad [] ys = refl
+each_xor-append pad (x ∷ xs) ys = ap (λ l. bit_xor x pad ∷ l) (each_xor-append pad xs ys)
+
+pub pad-none : (pad : ℕ) (out k0 : List ℕ) → take 0 out ≡ each_xor pad (take 0 k0)
+unfolding each_xor
+pad-none pad out k0 = refl
+
+pub pad-next : (pad : ℕ) (out k0 : List ℕ) (i x : ℕ) → i < length out → get_elem? k0 i ≡ some x →
+    take i out ≡ each_xor pad (take i k0) →
+    take (i + 1) (set out i (bit_xor x pad)) ≡ each_xor pad (take (i + 1) k0)
+unfolding each_xor
+pad-next pad out k0 i x below is so_far =
+    let at : i + 1 ≡ suc i = omega in
+      rw at
+        (written out i (bit_xor x pad) below
+        ∙ ap (λ l. l ++ [ bit_xor x pad ]) so_far
+        ∙ sym (each_xor-append pad (take i k0) [ x ])
+        ∙ ap (each_xor pad) (sym (read-next k0 i x is)))
+
+pub pad-done : (pad : ℕ) (out k0 : List ℕ) (i : ℕ) → length out ≤ i → length k0 ≤ i →
+    take i out ≡ each_xor pad (take i k0) → out ≡ each_xor pad k0
+pad-done pad out k0 i all_out all_k0 is =
+    sym (take_of_length-le out all_out) ∙ is ∙ ap (each_xor pad) (take_of_length-le k0 all_k0)
+
+-- A key that fits in a block stays as it is, and a longer one is hashed.
+
+pub key0-short : (H : List ℕ → List ℕ) (B : ℕ) (key : List ℕ) → length key ≤ B → key0 H B key ≡ filled B key
+unfolding key0
+key0-short H B key short =
+    let fits : leb (length key) B ≡ true = grind in
+      ap (λ b. filled B (cond b key (H key))) fits
+
+pub key0-long : (H : List ℕ → List ℕ) (B : ℕ) (key : List ℕ) → B < length key → key0 H B key ≡ filled B (H key)
+unfolding key0
+key0-long H B key long =
+    let too_long : leb (length key) B ≡ false = grind in
+      ap (λ b. filled B (cond b key (H key))) too_long

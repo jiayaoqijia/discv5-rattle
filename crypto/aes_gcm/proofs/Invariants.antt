@@ -1,0 +1,31 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps, and why it ends.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.aes_gcm.crate.given use blocks-counters-given, tag-same-given
+from Rattle.aes_gcm.specs.Internal use after
+from Rattle.aes_gcm.specs.Nist use same
+from Rattle.aes_sixteen.specs.Layout use block_of
+from native.Bool use eqb
+from native.List use length, take
+from std.Path use ◌≡◌
+
+abbrev pub tag-same {𝓁} : tag-same-given {𝓁, _}
+tag-same = record {
+  loop-i = λ now. (now.i ≤ 16) × (eqb now.differ 0 ≡ same (take now.i now.a.now) (take now.i now.b.now));
+  loop-i-measure = λ now. 16 - now.i;
+}
+
+abbrev pub blocks-counters {𝓁} : blocks-counters-given {𝓁, _}
+blocks-counters = record {
+  loop-j = λ now.
+    (now.j ≤ 16)
+    × (length now.out ≡ 256)
+    × ((q : ℕ) → q < now.j → block_of now.out q ≡ after now.first.now q);
+  loop-j-measure = λ now. 16 - now.j;
+}

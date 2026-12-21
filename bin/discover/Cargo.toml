@@ -1,0 +1,13 @@
+[package]
+name = "discover"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+discv5 = { path = "../../crates/discv5" }
+enr = { path = "../../crates/enr" }

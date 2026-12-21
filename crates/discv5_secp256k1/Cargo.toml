@@ -1,0 +1,12 @@
+[package]
+name = "discv5_secp256k1"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+discv5_hashes = { path = "../discv5_hashes" }

@@ -1,0 +1,71 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The round keys, as the words of 64 bits that `Holds` speaks of.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.aes_core.specs.Fips use round_key, schedule, word
+from Rattle.aes_core.specs.Internal use Holds, byte, bytes, words
+from Rattle.core.specs.Numbers.Bits use little_endian
+from native.List use get_or, get_or-take, length, length-take_of_le, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- The bytes of the two words, in order.
+abbrev pub pair : ℕ → ℕ → List ℕ
+pair a b = bytes a ++ bytes b
+
+pub same8 : {a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 : ℕ} →
+    a0 ≡ b0 → a1 ≡ b1 → a2 ≡ b2 → a3 ≡ b3 → a4 ≡ b4 → a5 ≡ b5 → a6 ≡ b6 → a7 ≡ b7 →
+    [ a0, a1, a2, a3, a4, a5, a6, a7 ] ≡ [ b0, b1, b2, b3, b4, b5, b6, b7 ]
+same8 p0 p1 p2 p3 p4 p5 p6 p7 =
+    ap₂ ◌∷◌ p0 (ap₂ ◌∷◌ p1 (ap₂ ◌∷◌ p2 (ap₂ ◌∷◌ p3 (ap₂ ◌∷◌ p4 (ap₂ ◌∷◌ p5 (ap₂ ◌∷◌ p6 (ap₂ ◌∷◌ p7 refl)))))))
+
+pub bytes-are : (w : ℕ) → bytes w ≡ little_endian 8 w
+unfolding byte
+bytes-are w = same8 omega omega omega omega omega omega omega omega
+
+pub word-low : (ks : List ℕ) (i : ℕ) → i < length ks →
+    word (words ks) (2 * i) ≡ (let k : ℕ = get_or ks i 0 in [ byte 0 k, byte 1 k, byte 2 k, byte 3 k ])
+word-low [] i below = absurd omega
+word-low (k ∷ ks) zero below = refl
+word-low (k ∷ ks) (suc i) below =
+    ap (word (words (k ∷ ks))) (let at : 2 * suc i ≡ suc (suc (2 * i)) = omega in at) ∙ word-low ks i omega
+
+pub word-high : (ks : List ℕ) (i : ℕ) → i < length ks →
+    word (words ks) (2 * i + 1) ≡ (let k : ℕ = get_or ks i 0 in [ byte 4 k, byte 5 k, byte 6 k, byte 7 k ])
+word-high [] i below = absurd omega
+word-high (k ∷ ks) zero below = refl
+word-high (k ∷ ks) (suc i) below =
+    ap (word (words (k ∷ ks))) (let at : 2 * suc i + 1 ≡ suc (suc (2 * i + 1)) = omega in at) ∙ word-high ks i omega
+
+pub round_key-is : (ks : List ℕ) (r : ℕ) → 2 * r + 1 < length ks →
+    round_key (words ks) r ≡ pair (get_or ks (2 * r) 0) (get_or ks (2 * r + 1) 0)
+round_key-is ks r below =
+    let w : ℕ → List ℕ = word (words ks) in
+    let e0 : 4 * r ≡ 2 * (2 * r) = omega in
+    let e1 : 4 * r + 1 ≡ 2 * (2 * r) + 1 = omega in
+    let e2 : 4 * r + 2 ≡ 2 * (2 * r + 1) = omega in
+    let e3 : 4 * r + 3 ≡ 2 * (2 * r + 1) + 1 = omega in
+      ap₂ ◌++◌
+        (ap₂ ◌++◌
+          (ap₂ ◌++◌ (ap w e0 ∙ word-low ks (2 * r) omega) (ap w e1 ∙ word-high ks (2 * r) omega))
+          (ap w e2 ∙ word-low ks (2 * r + 1) below))
+        (ap w e3 ∙ word-high ks (2 * r + 1) below)
+
+-- Only the words of the rounds that are there matter.
+pub same-keys : (l : List ℕ) (nr r : ℕ) → 2 * (nr + 1) ≤ length l → r ≤ nr →
+    round_key (words l) r ≡ round_key (words (take (2 * (nr + 1)) l)) r
+same-keys l nr r fits below =
+    let m : ℕ = 2 * (nr + 1) in
+    let long : length (take m l) ≡ m = length-take_of_le m l fits in
+      round_key-is l r omega
+      ∙ sym (ap₂ pair (get_or-take m l (2 * r) 0 omega) (get_or-take m l (2 * r + 1) 0 omega))
+      ∙ sym (round_key-is (take m l) r (omega long))
+
+pub held : (key rd_key : List ℕ) (rounds i : ℕ) → Holds key rd_key rounds → 2 * (rounds + 1) ≤ length rd_key →
+    i ≤ rounds → pair (get_or rd_key (2 * i) 0) (get_or rd_key (2 * i + 1) 0) ≡ round_key (schedule key) i
+held key rd_key rounds i holds fits below =
+    sym (round_key-is rd_key i omega)
+    ∙ same-keys rd_key rounds i fits below
+    ∙ ap (λ w. round_key w i) holds.keys

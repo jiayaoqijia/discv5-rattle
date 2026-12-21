@@ -1,0 +1,121 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Lemmas on one multiplication.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.ghash.specs.Nist use R, V, Z, bit, next
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_and-zero, bit_xor-zero, bit_xor_assoc, bit_xor_comm, bit_xor_left_comm, bit_xor_self,
+    two-pow-pos, zero-bit_xor
+from native.Bool use eqb
+from native.List use get_elem?, length, set
+from native.Nat use add-mul-div_left, div-div-eq-div-mul, mod-add-div, mul_assoc, pow-add
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Masks
+
+-- A half is 64 zeros or 64 ones, and the mask has it twice.
+
+pub twice : (b half : ℕ) → b < 2 → half ≡ (2 ^ 64 - b) % 2 ^ 64 →
+    bit_or (half * 2 ^ 64 % 2 ^ 128) half ≡ cond (eqb b 0) 0 (2 ^ 128 - 1)
+twice zero half small is = ap (λ h. bit_or (h * 2 ^ 64 % 2 ^ 128) h) is
+twice (suc zero) half small is = ap (λ h. bit_or (h * 2 ^ 64 % 2 ^ 128) h) is
+twice (suc (suc b)) half small is = absurd (omega small)
+
+let-through : (b v : ℕ) → b < 2 → v < 2 ^ 128 →
+    bit_and v (cond (eqb b 0) 0 (2 ^ 128 - 1)) ≡ cond (eqb b 0) 0 v
+let-through zero v is_bit small = bit_and-zero v
+let-through (suc zero) v is_bit small = bit_and-two-pow-sub-one 128 v ∙ omega small
+let-through (suc (suc b)) v is_bit small = absurd (omega is_bit)
+
+added : (b z v : ℕ) → b < 2 → bit_xor z (cond (eqb b 0) 0 v) ≡ cond (eqb b 0) z (bit_xor z v)
+added zero z v is_bit = bit_xor-zero z
+added (suc zero) z v is_bit = refl
+added (suc (suc b)) z v is_bit = absurd (omega is_bit)
+
+-- ---- The powers
+
+pub next-is : (v w : ℕ) → w % 2 ≡ v % 2 →
+    bit_xor (v / 2) (bit_and R (cond (eqb (w % 2) 0) 0 (2 ^ 128 - 1))) ≡ next v
+unfolding next
+next-is v w same =
+    ap (λ b. bit_xor (v / 2) (bit_and R (cond (eqb b 0) 0 (2 ^ 128 - 1)))) same
+    ∙ ap (bit_xor (v / 2)) (let-through (v % 2) R omega omega)
+    ∙ added (v % 2) (v / 2) R omega
+
+-- The first i places of l have the values of f, and then so does place i.
+pub filled : (l : List ℕ) (i v : ℕ) (f : ℕ → ℕ) → i < length l → v ≡ f i →
+    ((j : ℕ) → j < i → get_elem? l j ≡ some (f j)) → (j : ℕ) → j < suc i → get_elem? (set l i v) j ≡ some (f j)
+filled [] i v f fits is before j below = absurd (omega fits)
+filled (x ∷ l) zero v f fits is before zero below = ap some is
+filled (x ∷ l) zero v f fits is before (suc j) below = absurd (omega below)
+filled (x ∷ l) (suc i) v f fits is before zero below = before 0 omega
+filled (x ∷ l) (suc i) v f fits is before (suc j) below =
+    filled l i v (λ m. f (suc m)) (omega fits) is (λ m less. before (suc m) (omega less)) j (omega below)
+
+-- ---- The sum
+
+one : (X Y i w v : ℕ) → w % 2 ≡ bit X i → v ≡ V Y i → v < 2 ^ 128 →
+    bit_xor (Z X Y i) (bit_and v (cond (eqb (w % 2) 0) 0 (2 ^ 128 - 1))) ≡ Z X Y (suc i)
+unfolding Z
+one X Y i w v same is small =
+    ap (bit_xor (Z X Y i)) (let-through (w % 2) v omega small)
+    ∙ added (w % 2) (Z X Y i) v omega
+    ∙ ap₂ (λ b u. cond (eqb b 0) (Z X Y i) (bit_xor (Z X Y i) u)) same is
+
+regroup : (a m b p q : ℕ) →
+    bit_xor (bit_xor (bit_xor a m) b) (bit_xor p q) ≡ bit_xor (bit_xor (bit_xor a p) m) (bit_xor b q)
+regroup a m b p q = simp (bit_xor_assoc, bit_xor_comm, bit_xor_left_comm)
+
+low-bit : (X m : ℕ) → m < 64 → X % 2 ^ 64 / 2 ^ m % 2 ≡ X / 2 ^ m % 2
+low-bit X m small =
+    let halves : ℕ = 2 ^ (63 - m) * (X / 2 ^ 64) in
+    let whole : 2 ^ 64 ≡ 2 ^ m * (2 * 2 ^ (63 - m)) =
+      ap (λ n. 2 ^ n) {x = 64} (omega small)
+      ∙ pow-add 2 m (1 + (63 - m))
+      ∙ ap (λ n. 2 ^ m * n) (pow-add 2 1 (63 - m)) in
+    let split : X ≡ X % 2 ^ 64 + 2 ^ m * (2 * halves) =
+      sym (mod-add-div X (2 ^ 64))
+      ∙ ap (λ p. X % 2 ^ 64 + p)
+          (ap (λ n. n * (X / 2 ^ 64)) whole ∙ mul_assoc (2 ^ m) (2 * 2 ^ (63 - m)) (X / 2 ^ 64)
+          ∙ ap (λ n. 2 ^ m * n) (mul_assoc 2 (2 ^ (63 - m)) (X / 2 ^ 64))) in
+      sym
+        (ap (λ n. n % 2)
+          (ap (λ n. n / 2 ^ m) split ∙ add-mul-div_left (X % 2 ^ 64) (2 * halves) (two-pow-pos m))
+        ∙ omega)
+
+left-bit : (X i : ℕ) → i < 64 → X / 2 ^ 64 % 2 ^ 64 / 2 ^ (63 - i) % 2 ≡ bit X i
+left-bit X i small =
+    low-bit (X / 2 ^ 64) (63 - i) (omega small)
+    ∙ ap (λ n. n % 2)
+        (div-div-eq-div-mul X (2 ^ 64) (2 ^ (63 - i))
+        ∙ ap (λ n. X / n) (sym (pow-add 2 64 (63 - i)) ∙ ap (λ n. 2 ^ n) (omega small)))
+
+right-bit : (X i : ℕ) → i < 64 → X % 2 ^ 64 / 2 ^ (63 - i) % 2 ≡ bit X (64 + i)
+right-bit X i small = low-bit X (63 - i) (omega small) ∙ ap (λ n. X / 2 ^ n % 2) (omega small)
+
+-- The left half of x has bit i in place 63 - i, and the right half has bit 64 + i there.
+
+pub round : (X Y i z l r v u : ℕ) → i < 64 → z ≡ bit_xor (bit_xor (Z X Y i) (Z X Y 64)) (Z X Y (64 + i)) →
+    l ≡ X / 2 ^ 64 % 2 ^ 64 / 2 ^ (63 - i) → r ≡ X % 2 ^ 64 / 2 ^ (63 - i) → v ≡ V Y i → v < 2 ^ 128 →
+    u ≡ V Y (64 + i) → u < 2 ^ 128 →
+    bit_xor z
+      (bit_xor (bit_and v (cond (eqb (l % 2) 0) 0 (2 ^ 128 - 1))) (bit_and u (cond (eqb (r % 2) 0) 0 (2 ^ 128 - 1))))
+      ≡ bit_xor (bit_xor (Z X Y (suc i)) (Z X Y 64)) (Z X Y (suc (64 + i)))
+round X Y i z l r v u more is is_l is_r is_v small_v is_u small_u =
+    ap (λ s. bit_xor s _) is
+    ∙ regroup (Z X Y i) (Z X Y 64) (Z X Y (64 + i)) _ _
+    ∙ ap₂ (λ a b. bit_xor (bit_xor a (Z X Y 64)) b)
+        (one X Y i l v (ap (λ n. n % 2) is_l ∙ left-bit X i more) is_v small_v)
+        (one X Y (64 + i) r u (ap (λ n. n % 2) is_r ∙ right-bit X i more) is_u small_u)
+
+pub none-yet : (X Y : ℕ) → 0 ≡ bit_xor (bit_xor (Z X Y 0) (Z X Y 64)) (Z X Y (64 + 0))
+unfolding Z
+none-yet X Y = sym (ap (λ m. bit_xor m (Z X Y 64)) (zero-bit_xor (Z X Y 64)) ∙ bit_xor_self (Z X Y 64))
+
+pub all-steps : (X Y : ℕ) → bit_xor (bit_xor (Z X Y 64) (Z X Y 64)) (Z X Y 128) ≡ Z X Y 128
+all-steps X Y = ap (λ m. bit_xor m (Z X Y 128)) (bit_xor_self (Z X Y 64)) ∙ zero-bit_xor (Z X Y 128)

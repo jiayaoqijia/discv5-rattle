@@ -1,0 +1,18 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.discv5.crate.given use lookup-impl-Lookup-add-given, lookup-impl-Lookup-next-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌-◌, ◌≡◌, ◌≤◌, ◌<◌
+
+abbrev pub lookup-impl-Lookup-add {𝓁} : lookup-impl-Lookup-add-given {𝓁, _}
+lookup-impl-Lookup-add = record {
+  loop-candidate = λ now. ⊤;
+  loop-at = λ now. ⊤;
+  loop-at-measure = λ now. now.at;
+}
+
+abbrev pub lookup-impl-Lookup-next {𝓁} : lookup-impl-Lookup-next-given {𝓁, _}
+lookup-impl-Lookup-next = record {
+  loop-candidate = λ now. now.asked < 3;
+  loop-candidate-2 = λ now. now.good ≤ 16;
+}

@@ -1,0 +1,105 @@
+// Copyright 2026 The openssl-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The counter blocks, and GCTR. The first 16 blocks are encrypted at once: the first of them is for the tag, and the
+//! others are for the text. So a message of up to 240 bytes needs AES only once.
+
+ghost { from Prim.Native.Nat use ◌%◌, ◌*◌, ◌+◌, ◌^◌, ◌≤◌ };
+ghost { from Rattle.aes_core.specs use encrypt };
+ghost { from Rattle.aes_sixteen.specs use HoldsPlanes, block_of };
+ghost { from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian };
+ghost { from native.List use drop, length, take };
+ghost { from std.List use ◌++◌ };
+
+use aes_ctr::{AES_ctr128_encrypt_planes, add};
+use aes_sixteen::{AES_PLANES, AES_encrypt16};
+use core::slice::chunk_at_mut;
+
+/// Whether the standard supports these lengths.
+pub(crate) fn supported(iv: &[u8], text: &[u8], aad: &[u8]) -> bool
+    ensures {
+        elim result [
+          true ↦ specs.Supported iv.now text.now aad.now
+        | false ↦ ¬ specs.Supported iv.now text.now aad.now ]
+    }
+{
+    iv.len() >= 1 && iv.len() < 0x2000000000000000 && text.len() <= 0xfffffffe0 && aad.len() < 0x2000000000000000
+}
+
+/// The last four bytes of a block as a number.
+fn last_word(block: &[u8; 16]) -> u32
+    ensures { (result ≡ of_big_endian (drop 12 block.now)) × (big_endian 4 result ≡ drop 12 block.now) }
+{
+    let mut word = [0; 4];
+    word.copy_from_slice(block.split_at(12).1);
+    u32::from_be_bytes(word)
+}
+
+/// The block with `word` as its last four bytes.
+fn with_last_word(block: &[u8; 16], word: u32) -> [u8; 16]
+    ensures { result ≡ take 12 block.now ++ big_endian 4 word }
+{
+    let mut out = *block;
+    out.split_at_mut(12).1.copy_from_slice(&word.to_be_bytes());
+    out
+}
+
+/// Counter block `j` after `block`. Only the last 32 bits count.
+fn counter(block: &[u8; 16], j: u32) -> [u8; 16]
+    ensures { result ≡ specs.after block.now j }
+{
+    with_last_word(block, last_word(block).wrapping_add(j))
+}
+
+/// 16 counter blocks, from `first` on.
+#[inline(always)]
+fn counters(first: &[u8; 16]) -> [u8; 256]
+    ensures { (j : ℕ) → j < 16 → block_of result j ≡ specs.after first.now j }
+{
+    let mut out = [0; 256];
+    let mut j: usize = 0;
+    while j < 16 {
+        *chunk_at_mut::<u8, 16>(out.as_mut_slice(), 16 * j) = counter(first, j as u32);
+        j += 1;
+    }
+    out
+}
+
+/// What is added to the tag, and then to the first 240 bytes of the text, if `j0` is the pre-counter block.
+pub(crate) fn stream(key: &AES_PLANES, j0: &[u8; 16]) -> [u8; 256]
+    ensures {
+        (k : List ℕ) → HoldsPlanes k key.now.keys key.now.rounds → specs.Stream (encrypt k) j0.now result
+    }
+{
+    AES_encrypt16(&counters(j0), key)
+}
+
+/// GCTR of the text, in place. `first` comes from `stream`.
+pub(crate) fn crypt(text: &mut [u8], key: &AES_PLANES, j0: &[u8; 16], first: &[u8; 256])
+    requires { length text.old ≤ 2 ^ 36 }
+    ensures {
+        (k : List ℕ) → HoldsPlanes k key.now.keys key.now.rounds → specs.Stream (encrypt k) j0.now first.now →
+          text.new ≡ specs.gctr (encrypt k) (specs.inc32 j0.now) text.old
+    }
+{
+    let cut = if text.len() < 240 { text.len() } else { 240 };
+    let (start, rest) = text.split_at_mut(cut);
+    add(start, first.as_slice().split_at(16).1);
+    gctr(rest, key, &counter(j0, 16));
+}
+
+/// GCTR, in place. The counter mode of SP 800-38A counts with all 128 bits of a block, and GCTR only with the last 32.
+/// They agree until those wrap around. From there on this starts again, with zeros in their place.
+fn gctr(text: &mut [u8], key: &AES_PLANES, icb: &[u8; 16])
+    requires { length text.old ≤ 2 ^ 36 }
+    ensures {
+        (k : List ℕ) → HoldsPlanes k key.now.keys key.now.rounds →
+          text.new ≡ specs.gctr (encrypt k) icb.now text.old
+    }
+{
+    let before = 16 * (0x100000000 - last_word(icb) as usize);
+    let cut = if text.len() < before { text.len() } else { before };
+    let (first, rest) = text.split_at_mut(cut);
+    AES_ctr128_encrypt_planes(first, key, icb);
+    AES_ctr128_encrypt_planes(rest, key, &with_last_word(icb, 0));
+}

@@ -1,0 +1,40 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps, and why it ends.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌-◌
+from Rattle.hkdf_sha2.crate.given use
+    hkdf_sha224-HKDF_SHA224_Expand-given, hkdf_sha256-HKDF_SHA256_Expand-given, hkdf_sha384-HKDF_SHA384_Expand-given, hkdf_sha512-HKDF_SHA512_Expand-given
+from Rattle.hkdf_sha2.specs.Internal use Filled
+from Rattle.hmac_sha2.specs.Fips use hmac
+from Rattle.sha256.specs.Fips use sha224, sha256
+from Rattle.sha512.specs.Fips use sha384, sha512
+from native.List use length
+
+abbrev pub hkdf_sha224-HKDF_SHA224_Expand {𝓁} : hkdf_sha224-HKDF_SHA224_Expand-given {𝓁, _}
+hkdf_sha224-HKDF_SHA224_Expand = record {
+  loop-done = λ now. Filled (hmac sha224 64) 28 now.prk.now now.info.now now.i now.done now.prev now.okm.old;
+  loop-done-measure = λ now. length now.okm - now.done;
+}
+
+abbrev pub hkdf_sha256-HKDF_SHA256_Expand {𝓁} : hkdf_sha256-HKDF_SHA256_Expand-given {𝓁, _}
+hkdf_sha256-HKDF_SHA256_Expand = record {
+  loop-done = λ now. Filled (hmac sha256 64) 32 now.prk.now now.info.now now.i now.done now.prev now.okm.old;
+  loop-done-measure = λ now. length now.okm - now.done;
+}
+
+abbrev pub hkdf_sha384-HKDF_SHA384_Expand {𝓁} : hkdf_sha384-HKDF_SHA384_Expand-given {𝓁, _}
+hkdf_sha384-HKDF_SHA384_Expand = record {
+  loop-done = λ now. Filled (hmac sha384 128) 48 now.prk.now now.info.now now.i now.done now.prev now.okm.old;
+  loop-done-measure = λ now. length now.okm - now.done;
+}
+
+abbrev pub hkdf_sha512-HKDF_SHA512_Expand {𝓁} : hkdf_sha512-HKDF_SHA512_Expand-given {𝓁, _}
+hkdf_sha512-HKDF_SHA512_Expand = record {
+  loop-done = λ now. Filled (hmac sha512 128) 64 now.prk.now now.info.now now.i now.done now.prev now.okm.old;
+  loop-done-measure = λ now. length now.okm - now.done;
+}

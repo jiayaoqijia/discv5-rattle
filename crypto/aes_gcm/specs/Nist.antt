@@ -1,0 +1,95 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The Galois/Counter Mode of NIST SP 800-38D, for any block cipher CIPH on blocks of 16 bytes, and tags of 128 bits.
+-- The section numbers are that document's. `Rattle.ghash.specs.Nist` has GHASH.
+--
+-- The standard counts bits, and its strings are lists of bytes here.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
+from Rattle.aes_core.specs.Fips use sum
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.ghash.specs.Nist use blocks, ghash, pad
+from native.Bool use eqb
+from native.List use drop, length, replicate, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub len : List ℕ → ℕ
+len X = 8 * length X
+
+-- n bytes of zeros.
+abbrev pub zeros : ℕ → List ℕ
+zeros n = replicate n 0
+
+-- [x]_64, which is x as 64 bits.
+abbrev pub in_64 : ℕ → List ℕ
+in_64 x = big_endian 8 x
+
+-- Section 5.2.1.1: the lengths of the IV, the plaintext and the additional data that the mode supports. A ciphertext is
+-- as long as its plaintext, so the same limit holds for it.
+
+pub record Supported (IV P A : List ℕ) : Type 0 where
+  pub iv_least : 1 ≤ len IV
+  pub iv_most : len IV ≤ 2 ^ 64 - 1
+  pub text_most : len P ≤ 2 ^ 39 - 256
+  pub aad_most : len A ≤ 2 ^ 64 - 1
+
+-- Section 6.2: inc_32 adds 1 to the last 32 bits of a block, modulo 2^32, and leaves the others.
+
+abbrev pub inc32 : List ℕ → List ℕ
+inc32 X = take 12 X ++ big_endian 4 ((of_big_endian (drop 12 X) + 1) % 2 ^ 32)
+
+-- Section 6.5, steps 4 to 7: Y_i = X_i ⊕ CIPH(CB_i) and CB_(i+1) = inc_32(CB_i), for the next n blocks. The last one
+-- may be shorter, and then takes only as many bytes of CIPH(CB_n) from the left. `sum` does that, since it stops where
+-- the shorter list ends.
+
+unfoldable pub gctr_blocks : (List ℕ → List ℕ) → List ℕ → ℕ → List ℕ → List ℕ
+gctr_blocks CIPH CB zero X = []
+gctr_blocks CIPH CB (suc n) X = sum (take 16 X) (CIPH CB) ++ gctr_blocks CIPH (inc32 CB) n (drop 16 X)
+
+-- Algorithm 3. The first counter block CB_1 is ICB, and n is the length of X in blocks, rounded up.
+
+abbrev pub gctr : (List ℕ → List ℕ) → List ℕ → List ℕ → List ℕ
+gctr CIPH ICB X = gctr_blocks CIPH ICB (blocks X) X
+
+-- Section 7.1, step 1, and 7.2, step 2: the hash subkey H.
+
+abbrev pub subkey : (List ℕ → List ℕ) → List ℕ
+subkey CIPH = CIPH (zeros 16)
+
+-- Section 7.1, step 2, and 7.2, step 3: the pre-counter block J_0. It is IV ‖ 0^31 ‖ 1 if the IV has 96 bits, and
+-- otherwise GHASH_H(IV ‖ 0^(s+64) ‖ [len(IV)]_64). `pad` adds the first s zeros.
+
+unfoldable pub pre_counter : (List ℕ → List ℕ) → List ℕ → List ℕ
+pre_counter CIPH IV =
+    cond (eqb (len IV) 96) (IV ++ [ 0, 0, 0, 1 ]) (ghash (subkey CIPH) (pad IV ++ zeros 8 ++ in_64 (len IV)))
+
+-- Section 7.1, step 3: C = GCTR(inc_32(J_0), P). Section 7.2, step 4, makes P from C in the same way.
+
+abbrev pub crypt : (List ℕ → List ℕ) → List ℕ → List ℕ → List ℕ
+crypt CIPH IV P = gctr CIPH (inc32 (pre_counter CIPH IV)) P
+
+-- Section 7.1, steps 4 to 6, and 7.2, steps 5 to 7: S = GHASH_H(A ‖ 0^v ‖ C ‖ 0^u ‖ [len(A)]_64 ‖ [len(C)]_64), and
+-- T = MSB_t(GCTR(J_0, S)). A tag has all t = 128 bits here.
+
+unfoldable pub tag : (List ℕ → List ℕ) → (IV A C : List ℕ) → List ℕ
+tag CIPH IV A C =
+    gctr CIPH (pre_counter CIPH IV) (ghash (subkey CIPH) (pad A ++ pad C ++ in_64 (len A) ++ in_64 (len C)))
+
+-- Section 7.1, Algorithm 4: the authenticated encryption GCM-AE gives the ciphertext C and the tag T.
+
+abbrev pub gcm_ae : (List ℕ → List ℕ) → (IV P A : List ℕ) → List ℕ × List ℕ
+gcm_ae CIPH IV P A = (crypt CIPH IV P, tag CIPH IV A (crypt CIPH IV P))
+
+-- Section 7.2, Algorithm 5: the authenticated decryption GCM-AD gives the plaintext if the tag is right, and otherwise
+-- FAIL, which is `none` here.
+
+unfoldable pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same (x ∷ X) (y ∷ Y) = eqb x y && same X Y
+same _ _ = false
+
+abbrev pub gcm_ad : (List ℕ → List ℕ) → (IV C A T : List ℕ) → Option (List ℕ)
+gcm_ad CIPH IV C A T = cond (same T (tag CIPH IV A C)) (some (crypt CIPH IV C)) none

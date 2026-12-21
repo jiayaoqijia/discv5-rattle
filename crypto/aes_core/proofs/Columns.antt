@@ -1,0 +1,130 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- MixColumns and its inverse, on the two columns in a word.
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.aes_core.crate.proofs.Bytes use byte-xor, eight
+from Rattle.aes_core.specs.Fips use inv_mix, mix, sum, xtimes
+from Rattle.aes_core.specs.Internal use byte, bytes
+from Rattle.aes_core.specs.Lemmas.Keys use same8
+from Rattle.aes_core.specs.Lemmas.Products use
+    mul1, mul11, mul13, mul14, mul2, mul3, mul9, sorted, xtimes-xor
+from Rattle.aes_core.specs.Lemmas.Tables use all_below, each_below
+from native.List use get_or
+from std.Bool use true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- ---- XTIMES without a branch
+
+-- `b` is the high bit of each byte, and `b - b / 2^7` the 7 bits below it.
+pub spread : (b j : ℕ) → b < 2 ^ 64 → ((i : ℕ) → i < 8 → byte i b % 128 ≡ 0) → j < 8 →
+    byte j (b - b / 2 ^ 7) ≡ byte j b - byte j b / 2 ^ 7
+unfolding byte
+spread b j small clear below =
+    eight (λ j. byte j (b - b / 2 ^ 7) ≡ byte j b - byte j b / 2 ^ 7)
+      (omega all) (omega all) (omega all) (omega all) (omega all) (omega all) (omega all) (omega all) j below
+  where
+    all : (byte 0 b % 128 ≡ 0) × (byte 1 b % 128 ≡ 0) × (byte 2 b % 128 ≡ 0) × (byte 3 b % 128 ≡ 0)
+        × (byte 4 b % 128 ≡ 0) × (byte 5 b % 128 ≡ 0) × (byte 6 b % 128 ≡ 0) × (byte 7 b % 128 ≡ 0)
+    all = (clear 0 omega, clear 1 omega, clear 2 omega, clear 3 omega, clear 4 omega, clear 5 omega, clear 6 omega,
+      clear 7 omega)
+
+abbrev pub xtimes8 : ℕ → ℕ
+xtimes8 b =
+    let h : ℕ = bit_and b 0x80 in bit_xor (bit_and (h - h / 2 ^ 7) 0x1b) (bit_xor b h * 2 ^ 1)
+
+all-xtimes8 : all_below 256 xtimes8 xtimes ≡ true
+unfolding all_below xtimes
+all-xtimes8 = refl
+
+pub xtimes8-is : (b : ℕ) → b < 256 → xtimes8 b ≡ xtimes b
+xtimes8-is = each_below 256 xtimes8 xtimes all-xtimes8
+
+all-high : all_below 256 (λ b. bit_and b 0x80 % 128) (λ _. 0) ≡ true
+unfolding all_below
+all-high = refl
+
+pub high : (b : ℕ) → b < 256 → bit_and b 0x80 % 128 ≡ 0
+high = each_below 256 (λ b. bit_and b 0x80 % 128) (λ _. 0) all-high
+
+all-low : all_below 256 (λ b. bit_xor b (bit_and b 0x80) / 128) (λ _. 0) ≡ true
+unfolding all_below
+all-low = refl
+
+pub low : (b : ℕ) → b < 256 → bit_xor b (bit_and b 0x80) < 2 ^ (8 - 1)
+low b small = omega (each_below 256 (λ b. bit_xor b (bit_and b 0x80) / 128) (λ _. 0) all-low b small)
+
+-- ---- MixColumns, as the code adds it up. `turn2`, `turn1` and `swapped` are its three rotations.
+
+abbrev pub item : List ℕ → ℕ → ℕ
+item s i = get_or s i 0
+
+abbrev pub turn2 : List ℕ → List ℕ
+turn2 s = [ item s 2, item s 3, item s 0, item s 1, item s 6, item s 7, item s 4, item s 5 ]
+
+abbrev pub turn1 : List ℕ → List ℕ
+turn1 s = [ item s 1, item s 2, item s 3, item s 0, item s 5, item s 6, item s 7, item s 4 ]
+
+abbrev pub swapped : List ℕ → List ℕ
+swapped s = [ item s 1, item s 0, item s 3, item s 2, item s 5, item s 4, item s 7, item s 6 ]
+
+abbrev pub with : (List ℕ → List ℕ) → List ℕ → List ℕ
+with f s = sum s (f s)
+
+abbrev pub mixing : List ℕ → List ℕ
+mixing s = let x : List ℕ = map xtimes s in sum (sum (with swapped (with turn2 s)) (sum s x)) (turn1 x)
+
+pub mixing-is : (a b c d e f g h : ℕ) →
+    (let s : List ℕ = [ a, b, c, d, e, f, g, h ] in mixing s) ≡
+    (let s : List ℕ = [ a, b, c, d, e, f, g, h ] in mix s 0 ++ mix s 1)
+unfolding sum
+mixing-is a b c d e f g h =
+    same8 (simp (mul1, mul2, mul3, sorted)) (simp (mul1, mul2, mul3, sorted)) (simp (mul1, mul2, mul3, sorted))
+      (simp (mul1, mul2, mul3, sorted)) (simp (mul1, mul2, mul3, sorted)) (simp (mul1, mul2, mul3, sorted))
+      (simp (mul1, mul2, mul3, sorted)) (simp (mul1, mul2, mul3, sorted))
+
+abbrev pub unmixing : List ℕ → List ℕ
+unmixing s =
+    let x : List ℕ = with turn2 (map xtimes (map xtimes s)) in
+      sum (sum (mix s 0 ++ mix s 1) x) (with swapped (map xtimes x))
+
+all-small : all_below 256 (λ b. xtimes b / 256) (λ _. 0) ≡ true
+unfolding all_below xtimes
+all-small = refl
+
+pub xtimes-small : (b : ℕ) → b < 256 → xtimes b < 256
+xtimes-small b small = omega (each_below 256 (λ b. xtimes b / 256) (λ _. 0) all-small b small)
+
+-- 8 • (a + b), from 4 • a + 4 • b
+eightfold : (a b : ℕ) → a < 256 → b < 256 →
+    xtimes (bit_xor (xtimes (xtimes a)) (xtimes (xtimes b)))
+      ≡ bit_xor (xtimes (xtimes (xtimes a))) (xtimes (xtimes (xtimes b)))
+eightfold a b p q =
+    xtimes-xor (xtimes (xtimes a)) (xtimes (xtimes b)) (xtimes-small _ (xtimes-small a p))
+      (xtimes-small _ (xtimes-small b q))
+
+ruleset products = (mul1, mul2, mul3, mul9, mul11, mul13, mul14, sorted)
+
+pub unmixing-is : (a b c d e f g h : ℕ) →
+    a < 256 → b < 256 → c < 256 → d < 256 → e < 256 → f < 256 → g < 256 → h < 256 →
+    (let s : List ℕ = [ a, b, c, d, e, f, g, h ] in unmixing s) ≡
+    (let s : List ℕ = [ a, b, c, d, e, f, g, h ] in inv_mix s 0 ++ inv_mix s 1)
+unfolding sum
+unmixing-is a b c d e f g h pa pb pc pd pe pf pg ph =
+    same8
+      (simp (eightfold a c pa pc, eightfold b d pb pd, products))
+      (simp (eightfold a c pa pc, eightfold b d pb pd, products))
+      (simp (eightfold c a pc pa, eightfold d b pd pb, products))
+      (simp (eightfold c a pc pa, eightfold d b pd pb, products))
+      (simp (eightfold e g pe pg, eightfold f h pf ph, products))
+      (simp (eightfold e g pe pg, eightfold f h pf ph, products))
+      (simp (eightfold g e pg pe, eightfold h f ph pf, products))
+      (simp (eightfold g e pg pe, eightfold h f ph pf, products))
+
+pub bytes-xor : (a b : ℕ) → bytes (bit_xor a b) ≡ sum (bytes a) (bytes b)
+unfolding sum
+bytes-xor a b =
+    same8 (byte-xor 0 a b) (byte-xor 1 a b) (byte-xor 2 a b) (byte-xor 3 a b) (byte-xor 4 a b) (byte-xor 5 a b)
+      (byte-xor 6 a b) (byte-xor 7 a b)

@@ -1,0 +1,122 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Bytes that are kept bit by bit.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.aes_core.specs.Fips use Nr, round_key, schedule
+from native.Bits use test_bit
+from native.List use drop, get_or, take
+from std.Bool use Bool, beq, cond, false, not
+from std.List use List, [], map, ◌∷◌
+from std.Path use ◌≡◌
+
+-- Block j of a text
+
+abbrev pub block_of : List ℕ → ℕ → List ℕ
+block_of text j = take 16 (drop (16 * j) text)
+
+-- Each plane is a vector of 32 bytes.
+
+pub record Planes : Type 0 where
+  pub p0 : List ℕ
+  pub p1 : List ℕ
+  pub p2 : List ℕ
+  pub p3 : List ℕ
+  pub p4 : List ℕ
+  pub p5 : List ℕ
+  pub p6 : List ℕ
+  pub p7 : List ℕ
+
+abbrev pub plane : Planes → ℕ → List ℕ
+plane s k = get_or [ s.p0, s.p1, s.p2, s.p3, s.p4, s.p5, s.p6, s.p7 ] k []
+
+-- Bit r of byte p, and all 8 of them
+
+unfoldable pub bit : (x : List ℕ) (r p : ℕ) → Bool
+bit x r p = test_bit (get_or x p 0) r
+
+abbrev pub bits : List ℕ → ℕ → List Bool
+bits x p = [ bit x 0 p, bit x 1 p, bit x 2 p, bit x 3 p, bit x 4 p, bit x 5 p, bit x 6 p, bit x 7 p ]
+
+abbrev pub xor : Bool → Bool → Bool
+xor a b = not (beq a b)
+
+-- The byte with these bits, from the lowest one
+
+abbrev pub number : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → ℕ
+number b0 b1 b2 b3 b4 b5 b6 b7 =
+    cond b0 1 0 + cond b1 2 0 + cond b2 4 0 + cond b3 8 0 + cond b4 16 0 + cond b5 32 0 + cond b6 64 0
+    + cond b7 128 0
+
+-- Plane k has bit k of every byte. Bit r of lane p belongs to vector r, so 8 planes have 8 * 32 bytes. Half h of a
+-- vector is one block, and block 2r + h of the 16 is `block s r h`.
+
+abbrev pub sixteen : {A : Type 0} → (ℕ → A) → List A
+sixteen f =
+    [ f 0, f 1, f 2, f 3, f 4, f 5, f 6, f 7, f 8, f 9, f 10, f 11, f 12, f 13, f 14, f 15 ]
+
+abbrev pub byte_at : Planes → (r p : ℕ) → ℕ
+byte_at s r p =
+    number (bit s.p0 r p) (bit s.p1 r p) (bit s.p2 r p) (bit s.p3 r p) (bit s.p4 r p) (bit s.p5 r p) (bit s.p6 r p)
+      (bit s.p7 r p)
+
+abbrev pub block : Planes → (r h : ℕ) → List ℕ
+block s r h = sixteen (λ i. byte_at s r (16 * h + i))
+
+abbrev pub half : List ℕ → ℕ → List ℕ
+half x h = sixteen (λ i. get_or x (16 * h + i) 0)
+
+-- The bits of one plane that belong to a block
+
+abbrev pub line : List ℕ → (r h : ℕ) → List Bool
+line x r h = sixteen (λ i. bit x r (16 * h + i))
+
+-- The round keys of `key`, each repeated for all 16 blocks
+
+abbrev pub none : Planes
+none = record { p0 = []; p1 = []; p2 = []; p3 = []; p4 = []; p5 = []; p6 = []; p7 = [] }
+
+pub record HoldsPlanes (key : List ℕ) (keys : List Planes) (rounds : ℕ) : Type 0 where
+  pub number_of : rounds ≡ Nr key
+  pub planes_of : (i r h : ℕ) → i ≤ rounds → r < 8 → h < 2 →
+      block (get_or keys i none) r h ≡ round_key (schedule key) i
+
+-- ---- What the steps do to the order of bits and bytes
+
+abbrev pub picked : {A : Type 0} → (nothing : A) → (order : List ℕ) → List A → List A
+picked nothing order l = map (λ i. get_or l i nothing) order
+
+-- Where the bytes of a block come from, in SHIFTROWS and when each column turns by one byte or by two
+
+abbrev pub shifted : List ℕ
+shifted = [ 0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11 ]
+
+abbrev pub turned1 : List ℕ
+turned1 = [ 1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12 ]
+
+abbrev pub turned2 : List ℕ
+turned2 = [ 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13 ]
+
+-- The bits of two bytes after a swap
+
+abbrev nth : List Bool → ℕ → Bool
+nth l i = get_or l i false
+
+abbrev pub evens : (a b : List Bool) → List Bool
+evens a b = [ nth a 0, nth b 0, nth a 2, nth b 2, nth a 4, nth b 4, nth a 6, nth b 6 ]
+
+abbrev pub odds : (a b : List Bool) → List Bool
+odds a b = [ nth a 1, nth b 1, nth a 3, nth b 3, nth a 5, nth b 5, nth a 7, nth b 7 ]
+
+abbrev pub even_pairs : (a b : List Bool) → List Bool
+even_pairs a b = [ nth a 0, nth a 1, nth b 0, nth b 1, nth a 4, nth a 5, nth b 4, nth b 5 ]
+
+abbrev pub odd_pairs : (a b : List Bool) → List Bool
+odd_pairs a b = [ nth a 2, nth a 3, nth b 2, nth b 3, nth a 6, nth a 7, nth b 6, nth b 7 ]
+
+abbrev pub low_halves : (a b : List Bool) → List Bool
+low_halves a b = [ nth a 0, nth a 1, nth a 2, nth a 3, nth b 0, nth b 1, nth b 2, nth b 3 ]
+
+abbrev pub high_halves : (a b : List Bool) → List Bool
+high_halves a b = [ nth a 4, nth a 5, nth a 6, nth a 7, nth b 4, nth b 5, nth b 6, nth b 7 ]

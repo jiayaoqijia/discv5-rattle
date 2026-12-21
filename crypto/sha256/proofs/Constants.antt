@@ -1,0 +1,143 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Checks of the spec itself. Its constants are the digits of the roots that FIPS 180-4 names, its
+-- padding solves the standard's equation, and it gives the standard's example digests.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.sha256.specs.Fips use
+    big_sigma0, big_sigma1, bytes_of, ch, compress, digest, expand, hash, iv224, iv256, k256, maj, padding, round,
+    rounds, schedule, sha224, sha256, small_sigma0, small_sigma1, sums, word_at, zeros
+from native.Bool use eqb, leb
+from native.List use replicate
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- The primes below `n`, by trial division.
+
+pub divides_none : (n d : ℕ) → Bool
+divides_none _ zero = true
+divides_none _ (suc zero) = true
+divides_none n (suc (suc d)) = cond (eqb (n % suc (suc d)) 0) false (divides_none n (suc d))
+
+pub primes_below : ℕ → List ℕ
+primes_below zero = []
+primes_below (suc zero) = []
+primes_below (suc (suc zero)) = []
+primes_below (suc (suc (suc n))) =
+    primes_below (suc (suc n)) ++ cond (divides_none (suc (suc n)) (suc n)) [ suc (suc n) ] []
+
+-- The largest whole number below `limit` whose power is at most `n`, by binary search on its bits.
+pub root : (power bits n : ℕ) → ℕ
+root power bits n = go bits 0
+  where
+    go : ℕ → ℕ → ℕ
+    go zero found = found
+    go (suc bit) found = go bit (cond (leb ((found + 2 ^ bit) ^ power) n) (found + 2 ^ bit) found)
+
+-- The first 32 bits of the fractional part of each number's cube root.
+pub cube_digits : List ℕ → List ℕ
+cube_digits [] = []
+cube_digits (p ∷ ps) = root 3 40 (p * 2 ^ 96) % 2 ^ 32 ∷ cube_digits ps
+
+-- Those of its square root, and then the second 32 bits.
+pub square_digits : List ℕ → List ℕ
+square_digits [] = []
+square_digits (p ∷ ps) = root 2 40 (p * 2 ^ 64) % 2 ^ 32 ∷ square_digits ps
+
+pub later_square_digits : List ℕ → List ℕ
+later_square_digits [] = []
+later_square_digits (p ∷ ps) = root 2 72 (p * 2 ^ 128) % 2 ^ 32 ∷ later_square_digits ps
+
+-- Section 4.2.2: the first 64 primes are those up to 311.
+pub k256-are_roots : k256 ≡ cube_digits (primes_below 312)
+unfolding cube_digits divides_none k256 primes_below root
+k256-are_roots = refl
+
+-- Section 5.3.3: the first 8 primes are those up to 19.
+pub iv256-are_roots : iv256 ≡ square_digits (primes_below 20)
+unfolding divides_none iv256 primes_below root square_digits
+iv256-are_roots = refl
+
+-- Section 5.3.2: the 9th to the 16th.
+pub iv224-are_roots : iv224 ≡ later_square_digits [ 23, 29, 31, 37, 41, 43, 47, 53 ]
+unfolding iv224 later_square_digits root
+iv224-are_roots = refl
+
+-- Section 5.1.1: the padded length, in bytes, is 56 modulo 64 before the length block, and no
+-- smaller number of zeros does that.
+pub zeros-solves : (n : ℕ) → (n + 1 + zeros n) % 64 ≡ 56
+zeros-solves n = omega
+
+pub zeros-smallest : (n k : ℕ) → k < zeros n → ¬ ((n + 1 + k) % 64 ≡ 56)
+zeros-smallest n k below solves = omega
+
+-- The standard's examples: "abc" and the 56-byte message, whose padding takes a second block.
+
+pub sha256-of-empty :
+    sha256 []
+      ≡
+    [ 0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9,
+    0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52,
+    0xb8, 0x55 ]
+unfolding big_sigma0 big_sigma1 bytes_of ch compress digest expand hash iv256 k256 maj padding round rounds schedule small_sigma0
+  small_sigma1 sums word_at replicate
+sha256-of-empty = refl
+
+pub sha256-of-abc :
+    sha256 
+    [ 0x61, 0x62, 0x63 ]
+      ≡
+    [ 0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22,
+    0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00,
+    0x15, 0xad ]
+unfolding big_sigma0 big_sigma1 bytes_of ch compress digest expand hash iv256 k256 maj padding round rounds schedule small_sigma0
+  small_sigma1 sums word_at replicate
+sha256-of-abc = refl
+
+pub sha256-of-two_blocks :
+    sha256 
+    [ 0x61, 0x62, 0x63, 0x64, 0x62, 0x63, 0x64, 0x65, 0x63, 0x64, 0x65, 0x66, 0x64, 0x65, 0x66,
+    0x67, 0x65, 0x66, 0x67, 0x68, 0x66, 0x67, 0x68, 0x69, 0x67, 0x68, 0x69, 0x6a, 0x68, 0x69,
+    0x6a, 0x6b, 0x69, 0x6a, 0x6b, 0x6c, 0x6a, 0x6b, 0x6c, 0x6d, 0x6b, 0x6c, 0x6d, 0x6e, 0x6c,
+    0x6d, 0x6e, 0x6f, 0x6d, 0x6e, 0x6f, 0x70, 0x6e, 0x6f, 0x70, 0x71 ]
+      ≡
+    [ 0x24, 0x8d, 0x6a, 0x61, 0xd2, 0x06, 0x38, 0xb8, 0xe5, 0xc0, 0x26, 0x93, 0x0c, 0x3e, 0x60,
+    0x39, 0xa3, 0x3c, 0xe4, 0x59, 0x64, 0xff, 0x21, 0x67, 0xf6, 0xec, 0xed, 0xd4, 0x19, 0xdb,
+    0x06, 0xc1 ]
+unfolding big_sigma0 big_sigma1 bytes_of ch compress digest expand hash iv256 k256 maj padding round rounds schedule small_sigma0
+  small_sigma1 sums word_at replicate
+sha256-of-two_blocks = refl
+
+pub sha224-of-empty :
+    sha224 []
+      ≡
+    [ 0xd1, 0x4a, 0x02, 0x8c, 0x2a, 0x3a, 0x2b, 0xc9, 0x47, 0x61, 0x02, 0xbb, 0x28, 0x82, 0x34,
+    0xc4, 0x15, 0xa2, 0xb0, 0x1f, 0x82, 0x8e, 0xa6, 0x2a, 0xc5, 0xb3, 0xe4, 0x2f ]
+unfolding big_sigma0 big_sigma1 bytes_of ch compress digest expand hash iv224 k256 maj padding round rounds schedule small_sigma0
+  small_sigma1 sums word_at replicate
+sha224-of-empty = refl
+
+pub sha224-of-abc :
+    sha224 
+    [ 0x61, 0x62, 0x63 ]
+      ≡
+    [ 0x23, 0x09, 0x7d, 0x22, 0x34, 0x05, 0xd8, 0x22, 0x86, 0x42, 0xa4, 0x77, 0xbd, 0xa2, 0x55,
+    0xb3, 0x2a, 0xad, 0xbc, 0xe4, 0xbd, 0xa0, 0xb3, 0xf7, 0xe3, 0x6c, 0x9d, 0xa7 ]
+unfolding big_sigma0 big_sigma1 bytes_of ch compress digest expand hash iv224 k256 maj padding round rounds schedule small_sigma0
+  small_sigma1 sums word_at replicate
+sha224-of-abc = refl
+
+pub sha224-of-two_blocks :
+    sha224 
+    [ 0x61, 0x62, 0x63, 0x64, 0x62, 0x63, 0x64, 0x65, 0x63, 0x64, 0x65, 0x66, 0x64, 0x65, 0x66,
+    0x67, 0x65, 0x66, 0x67, 0x68, 0x66, 0x67, 0x68, 0x69, 0x67, 0x68, 0x69, 0x6a, 0x68, 0x69,
+    0x6a, 0x6b, 0x69, 0x6a, 0x6b, 0x6c, 0x6a, 0x6b, 0x6c, 0x6d, 0x6b, 0x6c, 0x6d, 0x6e, 0x6c,
+    0x6d, 0x6e, 0x6f, 0x6d, 0x6e, 0x6f, 0x70, 0x6e, 0x6f, 0x70, 0x71 ]
+      ≡
+    [ 0x75, 0x38, 0x8b, 0x16, 0x51, 0x27, 0x76, 0xcc, 0x5d, 0xba, 0x5d, 0xa1, 0xfd, 0x89, 0x01,
+    0x50, 0xb0, 0xc6, 0x45, 0x5c, 0xb4, 0xf5, 0x8b, 0x19, 0x52, 0x52, 0x25, 0x25 ]
+unfolding big_sigma0 big_sigma1 bytes_of ch compress digest expand hash iv224 k256 maj padding round rounds schedule small_sigma0
+  small_sigma1 sums word_at replicate
+sha224-of-two_blocks = refl

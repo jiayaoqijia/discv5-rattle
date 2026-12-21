@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "discv5",
+    root = "src/total.rt",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//crates/discv5_sessions",
+        "//crates/discv5_table",
+        "//crates/discv5_wire",
+        "//crates/enr",
+    ],
+)

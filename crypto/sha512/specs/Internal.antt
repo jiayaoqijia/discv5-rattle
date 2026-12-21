@@ -1,0 +1,30 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the contracts of the steps inside this crate say. `SHA512` and `SHA384` don't mention it.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+from Rattle.sha512.specs.Fips use hash, padding
+from native.List use drop, length, take
+from std.List use List, ◌++◌
+from std.Path use ◌≡◌
+
+-- `old` with `new` written over it from `at` on.
+abbrev pub paste : ℕ → List ℕ → List ℕ → List ℕ
+paste at old new = take at old ++ (new ++ drop (at + length new) old)
+
+-- How many bytes of a message are in whole blocks.
+abbrev pub whole : List ℕ → ℕ
+whole message = 128 * (length message / 128)
+
+-- A context holds a message if it has hashed the whole blocks and kept the rest. Its length wraps,
+-- as C's does.
+pub record Holds (iv message h kept : List ℕ) (num len : ℕ) : Type 0 where
+  pub hashed : h ≡ hash iv message (length message / 128)
+  pub count : num ≡ length message % 128
+  pub rest : take num kept ≡ drop (whole message) message
+  pub total : len ≡ length message % 2 ^ 128
+
+-- The last one or two blocks: what was kept, and then the padding.
+abbrev pub last_size : ℕ → ℕ
+last_size num = num + length (padding num)

@@ -1,0 +1,142 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `GHASH_update` takes up to 8 blocks off what is left. They go to the end of a group of 8, after blocks of zeros.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌, ℕ
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.ghash.crate.proofs.Field use zero-times
+from Rattle.ghash.crate.proofs.Horner use number-again, size
+from Rattle.ghash.specs.Lemmas.Chain use chain-append, pad-more, pad-whole
+from Rattle.ghash.specs.Nist use blocks, chain, pad, times
+from native.Bits use bit_xor_comm, zero-bit_xor
+from native.List use
+    drop, drop-append_of_le, drop-drop, drop-replicate, drop_left, drop_of_length-le, get_or, get_or-append,
+    get_or-replicate, length, length-drop, length-replicate, length-take_of_le, replicate, replicate-append-replicate,
+    take, take-append-drop, take-append_of_le, take_left, take_of_length-le
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+nothing : (l : List ℕ) → length l ≡ 0 → l ≡ []
+nothing [] none = refl
+nothing (x ∷ l) none = absurd (omega none)
+
+pub ended : (H s : ℕ) (rest : List ℕ) → length rest ≡ 0 → chain H s (blocks rest) (pad rest) ≡ s
+unfolding chain
+ended H s rest none = ap (λ l. chain H s (blocks l) (pad l)) (nothing rest none)
+
+-- ---- One round
+
+pub next : (H s : ℕ) (rest : List ℕ) (n : ℕ) →
+    ((length rest < 128) × (n ≡ length rest)) ⊎ ((128 ≤ length rest) × (n ≡ 128)) →
+    chain H (chain H s (blocks (take n rest)) (pad (take n rest))) (blocks (drop n rest)) (pad (drop n rest))
+      ≡ chain H s (blocks rest) (pad rest)
+next H s rest n (inl (short, is)) =
+    let before : take n rest ≡ rest = take_of_length-le rest (omega is) in
+    let after : length (drop n rest) ≡ 0 = omega (length-drop n rest, is) in
+      ended H (chain H s (blocks (take n rest)) (pad (take n rest))) (drop n rest) after
+      ∙ ap (λ l. chain H s (blocks l) (pad l)) before
+next H s rest n (inr (long, is)) =
+    let first : List ℕ = take n rest in
+    let after : List ℕ = drop n rest in
+    let size : length first ≡ 16 * 8 = length-take_of_le n rest (omega (long, is)) ∙ is in
+    let all : pad rest ≡ first ++ pad after = ap pad (sym (take-append-drop n rest)) ∙ pad-more first after 8 size in
+    let count : blocks rest ≡ 8 + blocks after = omega (length-drop n rest, long, is) in
+      ap₂ (λ m l. chain H (chain H s m l) (blocks after) (pad after)) {x = blocks first} {y = 8} (omega size)
+        (pad-whole first (omega size))
+      ∙ sym (chain-append H s 8 (blocks after) first (pad after) size)
+      ∙ ap₂ (chain H s) (sym count) (sym all)
+
+-- ---- A group
+
+-- Blocks of zeros leave 0 as it is.
+zeros : (H m : ℕ) → chain H 0 m (replicate (16 * m) 0) ≡ 0
+unfolding chain replicate
+zeros H zero = refl
+zeros H (suc m) =
+    let more : List ℕ = replicate (16 * m) 0 in
+      ap (chain H 0 (suc m))
+        (ap (λ n. replicate n 0) {y = 16 + 16 * m} omega ∙ sym (replicate-append-replicate 16 (16 * m) 0))
+      ∙ ap (λ Y. chain H Y m more) (zero-times H)
+      ∙ zeros H m
+
+-- The text goes into 128 zeros, so that its last block is the last one.
+pub text-is : {a b c d : List ℕ} (A : List ℕ) (from n : ℕ) → length A ≤ 128 →
+    from ≡ 16 * (8 - blocks A) → n ≡ length A →
+    a ≡ take from (replicate 128 0) → b ≡ c ++ d → c ≡ A → d ≡ drop n (drop from (replicate 128 0)) →
+    a ++ b ≡ replicate from 0 ++ pad A
+text-is A from n most start size is_a is_b is_c is_d =
+    let all : replicate 128 0 ≡ replicate from 0 ++ replicate (128 - from) 0 =
+      ap (λ m. replicate m 0) {x = 128} {y = from + (128 - from)} (omega start)
+      ∙ sym (replicate-append-replicate from (128 - from) 0) in
+    let front : take from (replicate 128 0) ≡ replicate from 0 =
+      ap₂ take (sym (length-replicate {A = ℕ} from 0)) all ∙ take_left (replicate from 0) (replicate (128 - from) 0) in
+      ap₂ (λ a b. a ++ b) (is_a ∙ front)
+        (is_b
+        ∙ ap₂ (λ c d. c ++ d) is_c
+            (is_d
+            ∙ ap (drop n) (drop-replicate from 128 0)
+            ∙ drop-replicate n (128 - from) 0
+            ∙ ap (λ m. replicate m 0) (omega (most, start, size))))
+
+pub record Group (A G G' : List ℕ) (s from F : ℕ) : Type 0 where
+  pub some : 1 ≤ length A
+  pub most : length A ≤ 128
+  pub start : from ≡ 16 * (8 - blocks A)
+  pub text : G ≡ replicate from 0 ++ pad A
+  pub first : F ≡ bit_xor (of_big_endian (take 16 (drop from G))) s
+  pub small : F < 2 ^ 128
+  pub new : G' ≡ take from G ++ big_endian 16 F ++ drop (from + 16) G
+
+shape : {A G G' : List ℕ} {s from F : ℕ} → Group A G G' s from F →
+    G' ≡ replicate from 0 ++ (big_endian 16 F ++ drop 16 (pad A))
+shape {A} {G} {G'} {s} {from} {F} group =
+    let Zs : List ℕ = replicate from 0 in
+    let long : length Zs ≡ from = length-replicate from 0 in
+    let front : take from G ≡ Zs = ap₂ take (sym long) group.text ∙ take_left Zs (pad A) in
+    let back : drop from G ≡ pad A = ap₂ drop (sym long) group.text ∙ drop_left Zs (pad A) in
+      group.new
+      ∙ ap₂ (λ a b. a ++ big_endian 16 F ++ b) front
+          (ap (λ n. drop n G) {y = from + 16} omega ∙ sym (drop-drop 16 from G) ∙ ap (drop 16) back)
+      ∙ append_assoc Zs (big_endian 16 F) (drop 16 (pad A))
+
+pub front-zeros : {A G G' : List ℕ} {s from F : ℕ} → Group A G G' s from F → (i : ℕ) → i < from → get_or G' i 0 ≡ 0
+front-zeros {A} {G} {G'} {s} {from} {F} group i below =
+    ap (λ l. get_or l i 0) (shape group)
+    ∙ get_or-append (replicate from 0) (big_endian 16 F ++ drop 16 (pad A)) 0 i
+        (omega (length-replicate {A = ℕ} from 0, below))
+    ∙ get_or-replicate 0 0 from below
+
+pub group-is : {A G G' : List ℕ} {s from F : ℕ} (H : ℕ) → Group A G G' s from F →
+    chain H 0 8 G' ≡ chain H s (blocks A) (pad A)
+unfolding chain
+group-is {A} {G} {G'} {s} {from} {F} H group =
+    let b : ℕ = blocks A in
+    let c : ℕ = b - 1 in
+    let Zs : List ℕ = replicate from 0 in
+    let long : length Zs ≡ 16 * (8 - b) = length-replicate from 0 ∙ group.start in
+    let head : List ℕ = big_endian 16 F in
+    let rest : List ℕ = drop 16 (pad A) in
+    let is_suc : b ≡ suc c = omega group.some in
+    let back : drop from G ≡ pad A =
+      ap₂ drop (sym (length-replicate from 0)) group.text ∙ drop_left Zs (pad A) in
+    let again : of_big_endian head ≡ F = number-again 16 F ∙ omega group.small in
+    let start : bit_xor 0 (of_big_endian (take 16 (head ++ rest))) ≡ bit_xor s (of_big_endian (take 16 (pad A))) =
+      zero-bit_xor (of_big_endian (take 16 (head ++ rest)))
+      ∙ ap of_big_endian
+          (take-append_of_le 16 head rest (omega (size {X = F} 16))
+          ∙ take_of_length-le head {i = 16} (omega (size {X = F} 16)))
+      ∙ again
+      ∙ group.first
+      ∙ ap (λ l. bit_xor (of_big_endian (take 16 l)) s) back
+      ∙ bit_xor_comm (of_big_endian (take 16 (pad A))) s in
+      ap (chain H 0 8) (shape group)
+      ∙ ap (λ m. chain H 0 m (Zs ++ (head ++ rest))) {x = 8} {y = 8 - b + b} (omega group.most)
+      ∙ chain-append H 0 (8 - b) b Zs (head ++ rest) long
+      ∙ ap (λ Y. chain H Y b (head ++ rest)) (ap (λ n. chain H 0 (8 - b) (replicate n 0)) group.start ∙ zeros H (8 - b))
+      ∙ ap (λ m. chain H 0 m (head ++ rest)) is_suc
+      ∙ ap₂ (λ Y l. chain H (times Y H) c l) start
+          (drop-append_of_le 16 head rest (omega (size {X = F} 16))
+          ∙ ap (λ l. l ++ rest) (drop_of_length-le head {i = 16} (omega (size {X = F} 16))))
+      ∙ ap (λ m. chain H s m (pad A)) (sym is_suc)

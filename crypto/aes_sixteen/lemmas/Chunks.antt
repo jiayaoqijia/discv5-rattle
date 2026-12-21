@@ -1,0 +1,61 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Lists that are written in parts of the same size.
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.List use
+    drop, drop-append_of_le, drop-drop, drop-take, drop_left, length, length-drop, length-take_of_le, take,
+    take-append_of_le, take-take, take_left
+from std.List use List, append_assoc, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- ---- A part of size n that is written at `at`
+
+pub here : (old part after : List ℕ) (at n : ℕ) → length part ≡ n → at ≤ length old →
+    take n (drop at (take at old ++ (part ++ after))) ≡ part
+here old part after at n size fits =
+    let front : length (take at old) ≡ at = length-take_of_le at old fits in
+      ap (λ m. take n (drop m (take at old ++ (part ++ after)))) (sym front)
+      ∙ ap (take n) (drop_left (take at old) (part ++ after))
+      ∙ ap (λ m. take m (part ++ after)) (sym size)
+      ∙ take_left part after
+
+pub before : (old after : List ℕ) (at q n : ℕ) → q + n ≤ at → at ≤ length old →
+    take n (drop q (take at old ++ after)) ≡ take n (drop q old)
+before old after at q n first fits =
+    let front : length (take at old) ≡ at = length-take_of_le at old fits in
+    let left : length (drop q (take at old)) ≡ at - q = omega (length-drop q (take at old), front) in
+      ap (take n) (drop-append_of_le q (take at old) after (omega (front, first)))
+      ∙ take-append_of_le n (drop q (take at old)) after (omega (left, first))
+      ∙ ap (take n) (drop-take q at old)
+      ∙ take-take n (at - q) (drop q old)
+      ∙ ap (λ m. take m (drop q old)) (omega first)
+
+-- After part r is written, all parts up to r are right.
+pub written : (f : ℕ → List ℕ) (old part after new : List ℕ) (n r : ℕ) →
+    new ≡ take (n * r) old ++ part ++ after → length part ≡ n → n * r ≤ length old →
+    ((q : ℕ) → q < r → n * q + n ≤ n * r) → part ≡ f r → ((q : ℕ) → q < r → take n (drop (n * q) old) ≡ f q) →
+    (q : ℕ) → q < suc r → take n (drop (n * q) new) ≡ f q
+written f old part after new n r now size fits apart is done q below =
+    let cases : (q ≡ r) ⊎ (q < r) = omega below in
+      ap (λ l. take n (drop (n * q) l)) (now ∙ append_assoc (take (n * r) old) part after)
+      ∙ elim cases [
+          | inl same ↦
+            ap (λ q. take n (drop (n * q) (take (n * r) old ++ (part ++ after)))) same
+            ∙ here old part after (n * r) n size fits
+            ∙ is
+            ∙ ap f (sym same)
+          | inr earlier ↦ before old (part ++ after) (n * r) (n * q) n (apart q earlier) fits ∙ done q earlier
+        ]
+
+-- A part of 16 bytes, as half of one of 32
+pub half-part : (x : List ℕ) (r h : ℕ) → h < 2 →
+    take 16 (drop (16 * (2 * r + h)) x) ≡ take 16 (drop (16 * h) (take 32 (drop (32 * r) x)))
+half-part x r h below =
+    sym
+      (ap (take 16) (drop-take (16 * h) 32 (drop (32 * r) x))
+      ∙ take-take 16 (32 - 16 * h) (drop (16 * h) (drop (32 * r) x))
+      ∙ ap (λ m. take m (drop (16 * h) (drop (32 * r) x))) {y = 16} (omega below)
+      ∙ ap (take 16) (drop-drop (16 * h) (32 * r) x ∙ ap (λ m. drop m x) omega))

@@ -1,0 +1,83 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Lemmas on single words: rotation and byte order.
+
+from Prim.Native.Nat use bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.sha256.specs.Fips use big_sigma0, big_sigma1, rotr, small_sigma0, small_sigma1
+from native.Bits use bit_or_comm, mul-two-pow-bit_or
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- The library's rotation is a sum, and the standard's is an `or`. The two parts share no bit.
+parts : (k high low : ℕ) → low < 2 ^ k → bit_or low (high * 2 ^ k) ≡ high * 2 ^ k + low
+parts k high low below = bit_or_comm low (high * 2 ^ k) ∙ mul-two-pow-bit_or k high low below
+
+turned : (n k x : ℕ) → x / 2 ^ n < 2 ^ k → x * 2 ^ k % 2 ^ 32 ≡ x % 2 ^ n * 2 ^ k →
+    (x * 2 ^ k + x / 2 ^ n) % 2 ^ 32 ≡ x % 2 ^ n * 2 ^ k + x / 2 ^ n →
+    (x * 2 ^ k + x / 2 ^ n) % 2 ^ 32 ≡ bit_or (x / 2 ^ n) (x * 2 ^ k % 2 ^ 32)
+turned n k x below high sum =
+    sum ∙ sym (parts k (x % 2 ^ n) (x / 2 ^ n) below) ∙ ap (bit_or (x / 2 ^ n)) (sym high)
+
+turned2 : (x : ℕ) → x < 2 ^ 32 → (x * 2 ^ 30 + x / 2 ^ 2) % 2 ^ 32 ≡ rotr 2 x
+turned2 x word = turned 2 30 x omega omega omega
+
+turned6 : (x : ℕ) → x < 2 ^ 32 → (x * 2 ^ 26 + x / 2 ^ 6) % 2 ^ 32 ≡ rotr 6 x
+turned6 x word = turned 6 26 x omega omega omega
+
+turned7 : (x : ℕ) → x < 2 ^ 32 → (x * 2 ^ 25 + x / 2 ^ 7) % 2 ^ 32 ≡ rotr 7 x
+turned7 x word = turned 7 25 x omega omega omega
+
+turned11 : (x : ℕ) → x < 2 ^ 32 → (x * 2 ^ 21 + x / 2 ^ 11) % 2 ^ 32 ≡ rotr 11 x
+turned11 x word = turned 11 21 x omega omega omega
+
+turned13 : (x : ℕ) → x < 2 ^ 32 → (x * 2 ^ 19 + x / 2 ^ 13) % 2 ^ 32 ≡ rotr 13 x
+turned13 x word = turned 13 19 x omega omega omega
+
+turned17 : (x : ℕ) → x < 2 ^ 32 → (x * 2 ^ 15 + x / 2 ^ 17) % 2 ^ 32 ≡ rotr 17 x
+turned17 x word = turned 17 15 x omega omega omega
+
+turned18 : (x : ℕ) → x < 2 ^ 32 → (x * 2 ^ 14 + x / 2 ^ 18) % 2 ^ 32 ≡ rotr 18 x
+turned18 x word = turned 18 14 x omega omega omega
+
+turned19 : (x : ℕ) → x < 2 ^ 32 → (x * 2 ^ 13 + x / 2 ^ 19) % 2 ^ 32 ≡ rotr 19 x
+turned19 x word = turned 19 13 x omega omega omega
+
+turned22 : (x : ℕ) → x < 2 ^ 32 → (x * 2 ^ 10 + x / 2 ^ 22) % 2 ^ 32 ≡ rotr 22 x
+turned22 x word = turned 22 10 x omega omega omega
+
+turned25 : (x : ℕ) → x < 2 ^ 32 → (x * 2 ^ 7 + x / 2 ^ 25) % 2 ^ 32 ≡ rotr 25 x
+turned25 x word = turned 25 7 x omega omega omega
+
+
+pub big_sigma0-is : (x : ℕ) → x < 2 ^ 32 →
+    bit_xor (bit_xor ((x * 2 ^ 30 + x / 2 ^ 2) % 2 ^ 32) ((x * 2 ^ 19 + x / 2 ^ 13) % 2 ^ 32)) ((x * 2 ^ 10 + x / 2 ^ 22) % 2 ^ 32) ≡ big_sigma0 x
+unfolding big_sigma0
+big_sigma0-is x word =
+    ap (λ y. bit_xor (bit_xor y ((x * 2 ^ 19 + x / 2 ^ 13) % 2 ^ 32)) ((x * 2 ^ 10 + x / 2 ^ 22) % 2 ^ 32)) (turned2 x word)
+    ∙ ap (λ y. bit_xor (bit_xor (rotr 2 x) y) ((x * 2 ^ 10 + x / 2 ^ 22) % 2 ^ 32)) (turned13 x word)
+    ∙ ap (bit_xor (bit_xor (rotr 2 x) (rotr 13 x))) (turned22 x word)
+
+
+pub big_sigma1-is : (x : ℕ) → x < 2 ^ 32 →
+    bit_xor (bit_xor ((x * 2 ^ 26 + x / 2 ^ 6) % 2 ^ 32) ((x * 2 ^ 21 + x / 2 ^ 11) % 2 ^ 32)) ((x * 2 ^ 7 + x / 2 ^ 25) % 2 ^ 32) ≡ big_sigma1 x
+unfolding big_sigma1
+big_sigma1-is x word =
+    ap (λ y. bit_xor (bit_xor y ((x * 2 ^ 21 + x / 2 ^ 11) % 2 ^ 32)) ((x * 2 ^ 7 + x / 2 ^ 25) % 2 ^ 32)) (turned6 x word)
+    ∙ ap (λ y. bit_xor (bit_xor (rotr 6 x) y) ((x * 2 ^ 7 + x / 2 ^ 25) % 2 ^ 32)) (turned11 x word)
+    ∙ ap (bit_xor (bit_xor (rotr 6 x) (rotr 11 x))) (turned25 x word)
+
+
+pub small_sigma0-is : (x : ℕ) → x < 2 ^ 32 →
+    bit_xor (bit_xor ((x * 2 ^ 25 + x / 2 ^ 7) % 2 ^ 32) ((x * 2 ^ 14 + x / 2 ^ 18) % 2 ^ 32)) (x / 2 ^ 3) ≡ small_sigma0 x
+unfolding small_sigma0
+small_sigma0-is x word =
+    ap (λ y. bit_xor (bit_xor y ((x * 2 ^ 14 + x / 2 ^ 18) % 2 ^ 32)) (x / 2 ^ 3)) (turned7 x word)
+    ∙ ap (λ y. bit_xor (bit_xor (rotr 7 x) y) (x / 2 ^ 3)) (turned18 x word)
+
+
+pub small_sigma1-is : (x : ℕ) → x < 2 ^ 32 →
+    bit_xor (bit_xor ((x * 2 ^ 15 + x / 2 ^ 17) % 2 ^ 32) ((x * 2 ^ 13 + x / 2 ^ 19) % 2 ^ 32)) (x / 2 ^ 10) ≡ small_sigma1 x
+unfolding small_sigma1
+small_sigma1-is x word =
+    ap (λ y. bit_xor (bit_xor y ((x * 2 ^ 13 + x / 2 ^ 19) % 2 ^ 32)) (x / 2 ^ 10)) (turned17 x word)
+    ∙ ap (λ y. bit_xor (bit_xor (rotr 17 x) y) (x / 2 ^ 10)) (turned19 x word)

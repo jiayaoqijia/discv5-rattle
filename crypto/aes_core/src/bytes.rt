@@ -1,0 +1,172 @@
+// Copyright The OpenSSL Project Authors. All Rights Reserved.
+// Licensed under the Apache License 2.0 (the "License").
+// Modified for Rattle in 2026. The changes are under GPL-3.0-only.
+
+//! The S-box and its inverse on the 8 bytes of a word at once, without a table.
+
+ghost { from Rattle.aes_core.specs use byte, rep };
+
+/// Rotates each byte right by one bit.
+#[inline(always)]
+fn RotBytes(y: u64) -> u64
+    ensures { (j : ℕ) → j < 8 → byte j result ≡ specs.rot1 (byte j y) }
+{
+    ((y & 0xFEFEFEFEFEFEFEFE) >> 1) | ((y & 0x0101010101010101) << 7)
+}
+
+/// The exclusive or of the 8 rotations of each byte, each seen through its own mask.
+#[inline(always)]
+fn LinearMap(x: u64, m0: u64, m1: u64, m2: u64, m3: u64, m4: u64, m5: u64, m6: u64, m7: u64) -> u64
+    ensures {
+        (j : ℕ) → j < 8 →
+          byte j result
+            ≡ specs.linear (byte j m0) (byte j m1) (byte j m2) (byte j m3) (byte j m4) (byte j m5) (byte j m6)
+                (byte j m7) (byte j x)
+    }
+{
+    let mut y = x;
+    let mut r = y & m0;
+    y = RotBytes(y);
+    r ^= y & m1;
+    y = RotBytes(y);
+    r ^= y & m2;
+    y = RotBytes(y);
+    r ^= y & m3;
+    y = RotBytes(y);
+    r ^= y & m4;
+    y = RotBytes(y);
+    r ^= y & m5;
+    y = RotBytes(y);
+    r ^= y & m6;
+    y = RotBytes(y);
+    r ^ (y & m7)
+}
+
+/// Multiplies in GF(2^2), in every pair of bits that lies under the mask `hi` of high bits.
+#[inline(always)]
+fn Mul2(a: u64, b: u64, hi: u64) -> u64
+    ensures {
+        (m j : ℕ) → hi ≡ rep m → m < 256 → m % 2 ≡ 0 → j < 8 → byte j result ≡ specs.mul2 m (byte j a) (byte j b)
+    }
+{
+    let mut r = a & b;
+    r ^= (r & hi) >> 1;
+    r ^ ((((a << 1) & b) ^ ((b << 1) & a)) & hi)
+}
+
+/// Multiplies each pair of bits by the constant 2 of GF(2^2), keeping those under the mask `hi` of high bits.
+#[inline(always)]
+fn Twice2(a: u64, hi: u64) -> u64
+    ensures {
+        (m j : ℕ) → hi ≡ rep m → m < 256 → m % 2 ≡ 0 → j < 8 → byte j result ≡ specs.twice2 m (byte j a)
+    }
+{
+    let mut r = a & hi;
+    r |= r >> 1;
+    r ^ ((a << 1) & hi)
+}
+
+/// Multiplies in GF(2^4), in every nibble. `s` is `a` with the two halves of each nibble swapped.
+#[inline(always)]
+fn Mul4(a: u64, s: u64, b: u64) -> u64
+    ensures { (j : ℕ) → j < 8 → byte j result ≡ specs.mul4 (byte j a) (byte j s) (byte j b) }
+{
+    let mut r = Mul2(a, b, 0xAAAAAAAAAAAAAAAA);
+    let t = Mul2(s, b, 0xAAAAAAAAAAAAAAAA);
+    let h = (r & 0xCCCCCCCCCCCCCCCC) >> 2;
+    r ^= ((t << 2) ^ t) & 0xCCCCCCCCCCCCCCCC;
+    r ^ Twice2(h, 0x2222222222222222)
+}
+
+#[inline(always)]
+fn SwapPairs(x: u64) -> u64
+    ensures { (j : ℕ) → j < 8 → byte j result ≡ specs.swap (byte j x) }
+{
+    ((x & 0xCCCCCCCCCCCCCCCC) >> 2) | ((x & 0x3333333333333333) << 2)
+}
+
+/// Inverts each byte in GF(GF(GF(2^2)^2)^2), with 0 going to 0. The comment above SubWord in aes_core.c derives the
+/// formula.
+#[inline(always)]
+fn InvertLong(x: u64) -> u64
+    ensures { (j : ℕ) → j < 8 → byte j result ≡ specs.invert (byte j x) }
+{
+    let a1 = x ^ ((x & 0xF0F0F0F0F0F0F0F0) >> 4);
+
+    // the norm, down to one nibble per byte
+    let mut a3 = Mul4(x, SwapPairs(x), a1);
+    let a5 = Twice2(a3, 0xA0A0A0A0A0A0A0A0);
+    let mut a4 = a5 & 0xC0C0C0C0C0C0C0C0;
+    let a6 = a4 >> 2;
+    a4 ^= (a5 << 2) & 0xC0C0C0C0C0C0C0C0;
+    a4 |= Twice2(a6, 0x2020202020202020);
+    a3 ^= a4 >> 4;
+    a3 &= 0x0F0F0F0F0F0F0F0F;
+
+    // its inverse in GF(2^4)
+    let a2 = a3 ^ ((a3 & 0x0C0C0C0C0C0C0C0C) >> 2);
+    a4 = Mul2(a3, a2, 0x0A0A0A0A0A0A0A0A);
+    a4 ^= Twice2(a4, 0x0808080808080808) >> 2;
+    a4 &= 0x0303030303030303;
+    a4 ^= (a4 & 0x0202020202020202) >> 1;
+    a4 |= a4 << 2;
+    a3 = Mul2(a2, a4, 0x0A0A0A0A0A0A0A0A);
+    a3 |= a3 << 4;
+
+    Mul4(a1, SwapPairs(a1), a3)
+}
+
+/// The S-box on each byte. `LinearMap` changes the coordinates ahead of the inversion, and then back, combined with the
+/// affine map of the S-box.
+pub fn SubLong(w: u64) -> u64
+    ensures { (j : ℕ) → j < 8 → byte j result ≡ specs.sbox (byte j w) }
+{
+    LinearMap(
+        InvertLong(LinearMap(
+            w,
+            0xDDDDDDDDDDDDDDDD,
+            0x5757575757575757,
+            0x1C1C1C1C1C1C1C1C,
+            0x4A4A4A4A4A4A4A4A,
+            0x4242424242424242,
+            0x6464646464646464,
+            0xE0E0E0E0E0E0E0E0,
+            0x0000000000000000,
+        )),
+        0x3939393939393939,
+        0x3F3F3F3F3F3F3F3F,
+        0x0000000000000000,
+        0x9797979797979797,
+        0x9B9B9B9B9B9B9B9B,
+        0x3C3C3C3C3C3C3C3C,
+        0xDDDDDDDDDDDDDDDD,
+        0x7272727272727272,
+    ) ^ 0x6363636363636363
+}
+
+/// The inverse S-box on each byte.
+pub fn InvSubLong(w: u64) -> u64
+    ensures { (j : ℕ) → j < 8 → byte j result ≡ specs.inv_sbox (byte j w) }
+{
+    LinearMap(
+        InvertLong(LinearMap(
+            w ^ 0x6363636363636363,
+            0xFDFDFDFDFDFDFDFD,
+            0x5E5E5E5E5E5E5E5E,
+            0xF3F3F3F3F3F3F3F3,
+            0xF5F5F5F5F5F5F5F5,
+            0x7878787878787878,
+            0x7777777777777777,
+            0x1515151515151515,
+            0xA5A5A5A5A5A5A5A5,
+        )),
+        0xB5B5B5B5B5B5B5B5,
+        0x4040404040404040,
+        0x8080808080808080,
+        0x1616161616161616,
+        0xEBEBEBEBEBEBEBEB,
+        0x9797979797979797,
+        0xFBFBFBFBFBFBFBFB,
+        0x7D7D7D7D7D7D7D7D,
+    )
+}

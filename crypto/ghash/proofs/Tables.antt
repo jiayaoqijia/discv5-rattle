@@ -1,0 +1,178 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The products of half a byte, for all its 16 values.
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.ghash.crate.proofs.Checks use all_below, each_below
+from Rattle.ghash.crate.proofs.Field use V-down, sums, times-V, times-V-right
+from Rattle.ghash.crate.proofs.Horner use byte-small, byte-xor
+from Rattle.ghash.specs.Internal use byte, half_byte
+from Rattle.ghash.specs.Nist use V, Z, times
+from native.Bits use bit_and-two-pow-sub-one, bit_and_comm, bit_xor_self, zero-bit_and
+from native.Bool use eqb
+from native.List use get_or, length, set
+from native.Nat use mod-eq_of_lt
+from std.Bool use cond, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Lane n of half h of `row` is byte r of the product of P and half a byte n.
+
+abbrev pub Product : (row : List ℕ) (P r h s n : ℕ) → Type 0
+Product row P r h s n = get_or row (16 * h + n) 0 ≡ byte (times (half_byte s n) P) r
+
+-- v if the bit b is 1
+abbrev pub if_bit : (b v : ℕ) → ℕ
+if_bit b v = cond (eqb b 0) 0 v
+
+abbrev pub four_bits : (n : ℕ) (v0 v1 v2 v3 : ℕ) → ℕ
+four_bits n v0 v1 v2 v3 =
+    bit_xor (bit_xor (bit_xor (if_bit (n / 8 % 2) v0) (if_bit (n / 4 % 2) v1)) (if_bit (n / 2 % 2) v2))
+      (if_bit (n % 2) v3)
+
+pub each8 : (P : ℕ → Type 0) → P 0 → P 1 → P 2 → P 3 → P 4 → P 5 → P 6 → P 7 → (n : ℕ) → n < 8 → P n
+each8 P p0 p1 p2 p3 p4 p5 p6 p7 zero below = p0
+each8 P p0 p1 p2 p3 p4 p5 p6 p7 (suc zero) below = p1
+each8 P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc zero)) below = p2
+each8 P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc zero))) below = p3
+each8 P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc zero)))) below = p4
+each8 P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc zero))))) below = p5
+each8 P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc (suc zero)))))) below = p6
+each8 P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc (suc (suc zero))))))) below = p7
+each8 P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc (suc (suc (suc n)))))))) below = absurd (omega below)
+
+pub each16 : (P : ℕ → Type 0) → P 0 → P 1 → P 2 → P 3 → P 4 → P 5 → P 6 → P 7 → P 8 → P 9 → P 10 → P 11 → P 12 →
+    P 13 → P 14 → P 15 → (n : ℕ) → n < 16 → P n
+each16 P p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15 n below =
+    let half : (n < 8) ⊎ (8 ≤ n) = either n in
+      elim half [
+        | inl low ↦ each8 P p0 p1 p2 p3 p4 p5 p6 p7 n low
+        | inr high ↦
+          subst P {x = 8 + (n - 8)} (omega high)
+            (each8 (λ m. P (8 + m)) p8 p9 p10 p11 p12 p13 p14 p15 (n - 8) (omega below))
+      ]
+  where
+    either : (n : ℕ) → (n < 8) ⊎ (8 ≤ n)
+    either n = omega
+
+product-is : (Y n : ℕ) → n < 16 → times (half_byte 0 n) Y ≡ four_bits n (V Y 0) (V Y 1) (V Y 2) (V Y 3)
+unfolding Z
+product-is Y =
+    each16 (λ n. times (half_byte 0 n) Y ≡ four_bits n (V Y 0) (V Y 1) (V Y 2) (V Y 3))
+      (simp sums) (simp sums) (simp sums) (simp sums) (simp sums) (simp sums) (simp sums) (simp sums)
+      (simp sums) (simp sums) (simp sums) (simp sums) (simp sums) (simp sums) (simp sums) (simp sums)
+
+pub byte-zero : (r : ℕ) → byte 0 r ≡ 0
+byte-zero r = byte-xor 0 0 r ∙ bit_xor_self (byte 0 r)
+
+byte-if : (b v r : ℕ) → b < 2 → byte (if_bit b v) r ≡ if_bit b (byte v r)
+byte-if zero v r p = byte-zero r
+byte-if (suc zero) v r p = refl
+byte-if (suc (suc b)) v r p = absurd (omega p)
+
+byte-four : (n v0 v1 v2 v3 r : ℕ) →
+    byte (four_bits n v0 v1 v2 v3) r ≡ four_bits n (byte v0 r) (byte v1 r) (byte v2 r) (byte v3 r)
+byte-four n v0 v1 v2 v3 r =
+    let a : ℕ = if_bit (n / 8 % 2) v0 in
+    let b : ℕ = if_bit (n / 4 % 2) v1 in
+    let c : ℕ = if_bit (n / 2 % 2) v2 in
+      byte-xor (bit_xor (bit_xor a b) c) (if_bit (n % 2) v3) r
+      ∙ (λ i.
+        bit_xor
+          ((byte-xor (bit_xor a b) c r
+            ∙ (λ i. bit_xor ((byte-xor a b r
+              ∙ (λ i. bit_xor (byte-if (n / 8 % 2) v0 r omega i) (byte-if (n / 4 % 2) v1 r omega i))) i)
+              (byte-if (n / 2 % 2) v2 r omega i))) i)
+          (byte-if (n % 2) v3 r omega i))
+
+-- ---- One row, as the code makes it
+
+and-if : (b v : ℕ) → b < 2 → v < 256 → bit_and (cond (eqb b 0) 0 255) v ≡ if_bit b v
+and-if zero v p small = zero-bit_and v
+and-if (suc zero) v p small = bit_and_comm 255 v ∙ bit_and-two-pow-sub-one 8 v ∙ mod-eq_of_lt small
+and-if (suc (suc b)) v p small = absurd (omega p)
+
+-- `lanes` has 255 where the number of the lane has the bit d, and else 0.
+abbrev pub Marks : (lanes : List ℕ) (d : ℕ) → Type 0
+Marks lanes d = all_below 32 (λ p. get_or lanes p 0) (λ p. cond (eqb (p / d % 2) 0) 0 255) ≡ true
+
+marked : (lanes : List ℕ) (d h n : ℕ) → Marks lanes d → h < 2 → n < 16 → (16 * h + n) / d % 2 ≡ n / d % 2 →
+    (v : ℕ) → v < 256 → bit_and (get_or lanes (16 * h + n) 0) v ≡ if_bit (n / d % 2) v
+marked lanes d h n marks low below same v small =
+    ap (λ m. bit_and m v)
+      (each_below 32 (λ p. get_or lanes p 0) (λ p. cond (eqb (p / d % 2) 0) 0 255) marks (16 * h + n) omega
+      ∙ ap (λ b. cond (eqb b 0) 0 255) same)
+    ∙ and-if (n / d % 2) v omega small
+
+-- V_0 to V_3 of P, and the four vectors that have byte r of them in the lanes that need it
+pub row-is : (P r h n x0 x1 x2 x3 : ℕ) (m8 m4 m2 m1 : List ℕ) →
+    Marks m8 8 → Marks m4 4 → Marks m2 2 → Marks m1 1 → h < 2 → n < 16 →
+    x0 ≡ byte (V P 0) r → x1 ≡ byte (V P 1) r → x2 ≡ byte (V P 2) r → x3 ≡ byte (V P 3) r →
+    bit_xor
+      (bit_xor (bit_xor (bit_and (get_or m8 (16 * h + n) 0) x0) (bit_and (get_or m4 (16 * h + n) 0) x1))
+        (bit_and (get_or m2 (16 * h + n) 0) x2))
+      (bit_and (get_or m1 (16 * h + n) 0) x3)
+      ≡ byte (times (half_byte 0 n) P) r
+row-is P r h n x0 x1 x2 x3 m8 m4 m2 m1 is8 is4 is2 is1 low below e0 e1 e2 e3 =
+    (λ i.
+      bit_xor
+        (bit_xor
+          (bit_xor (bit_and (get_or m8 (16 * h + n) 0) (e0 i)) (bit_and (get_or m4 (16 * h + n) 0) (e1 i)))
+          (bit_and (get_or m2 (16 * h + n) 0) (e2 i)))
+        (bit_and (get_or m1 (16 * h + n) 0) (e3 i)))
+    ∙ (λ i.
+      bit_xor
+        (bit_xor
+          (bit_xor (marked m8 8 h n is8 low below omega (byte (V P 0) r) (byte-small (V P 0) r) i)
+            (marked m4 4 h n is4 low below omega (byte (V P 1) r) (byte-small (V P 1) r) i))
+          (marked m2 2 h n is2 low below omega (byte (V P 2) r) (byte-small (V P 2) r) i))
+        (marked m1 1 h n is1 low below omega (byte (V P 3) r) (byte-small (V P 3) r) i))
+    ∙ ap (λ b. bit_xor (bit_xor (bit_xor (if_bit (n / 8 % 2) (byte (V P 0) r)) (if_bit (n / 4 % 2) (byte (V P 1) r)))
+        (if_bit (n / 2 % 2) (byte (V P 2) r))) (if_bit b (byte (V P 3) r))) {x = n / 1 % 2} {y = n % 2} omega
+    ∙ sym (byte-four n (V P 0) (V P 1) (V P 2) (V P 3) r)
+    ∙ ap (λ x. byte x r) (sym (product-is P n below))
+
+-- The second half of a byte stands 4 places further, so the first 4 steps come before its products.
+pub second-half : (P r h n : ℕ) (row : List ℕ) → P < 2 ^ 128 → n < 16 →
+    Product row (V P 4) r h 0 n → Product row P r h 1 n
+second-half P r h n row small below first =
+    let there : V (half_byte 0 n) 4 ≡ half_byte 1 n =
+      ap (λ x. V x 4) {x = n * 2 ^ 124} {y = n * 2 ^ 120 * 2 ^ 4} omega ∙ V-down (n * 2 ^ 120) 4 in
+      first
+      ∙ ap (λ x. byte x r)
+          (times-V-right (half_byte 0 n) P 4
+          ∙ sym (times-V (half_byte 0 n) P 4 (omega below) small)
+          ∙ ap (λ x. times x P) there)
+
+-- ---- Vectors of two blocks
+
+pub halves : (P : ℕ → Type 0) → P 0 → P 1 → (h : ℕ) → h < 2 → P h
+halves P p0 p1 zero below = p0
+halves P p0 p1 (suc zero) below = p1
+halves P p0 p1 (suc (suc h)) below = absurd (omega below)
+
+pub of-both : (a b a' b' : ℕ) (x : List ℕ) (h r k : ℕ) → h < 2 → r < 16 → x ≡ big_endian 16 a' ++ big_endian 16 b' →
+    a' ≡ V a k → b' ≡ V b k → get_or x (16 * h + r) 0 ≡ byte (V (cond (eqb h 0) a b) k) r
+of-both a b a' b' x h r k low below is is_a is_b =
+    ap (λ l. get_or l (16 * h + r) 0) (is ∙ ap₂ (λ a b. big_endian 16 a ++ big_endian 16 b) is_a is_b)
+    ∙ halves
+        (λ h.
+          get_or (big_endian 16 (V a k) ++ big_endian 16 (V b k)) (16 * h + r) 0 ≡ byte (V (cond (eqb h 0) a b) k) r)
+        (each16 (λ r. get_or (big_endian 16 (V a k) ++ big_endian 16 (V b k)) (16 * 0 + r) 0 ≡ byte (V a k) r) refl refl
+          refl refl refl refl refl refl refl refl refl refl refl refl refl refl r below)
+        (each16 (λ r. get_or (big_endian 16 (V a k) ++ big_endian 16 (V b k)) (16 * 1 + r) 0 ≡ byte (V b k) r) refl refl
+          refl refl refl refl refl refl refl refl refl refl refl refl refl refl r below) h low
+
+-- ---- Writing one place of a list after another
+
+pub after-set : {A : Type 0} (P : ℕ → A → Type 0) (l : List A) (i : ℕ) (v d : A) → i < length l →
+    ((j : ℕ) → j < i → P j (get_or l j d)) → P i v → (j : ℕ) → j < suc i → P j (get_or (set l i v) j d)
+after-set P [] i v d fits before now j below = absurd (omega fits)
+after-set P (x ∷ l) zero v d fits before now zero below = now
+after-set P (x ∷ l) zero v d fits before now (suc j) below = absurd (omega below)
+after-set P (x ∷ l) (suc i) v d fits before now zero below = before 0 omega
+after-set P (x ∷ l) (suc i) v d fits before now (suc j) below =
+    after-set (λ m. P (suc m)) l i v d (omega fits) (λ m less. before (suc m) (omega less)) now j (omega below)

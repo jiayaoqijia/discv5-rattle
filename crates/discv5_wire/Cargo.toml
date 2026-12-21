@@ -1,0 +1,16 @@
+[package]
+name = "discv5_wire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+discv5_aes = { path = "../discv5_aes" }
+discv5_hashes = { path = "../discv5_hashes" }
+discv5_rlp = { path = "../discv5_rlp" }
+discv5_secp256k1 = { path = "../discv5_secp256k1" }
+enr = { path = "../enr" }

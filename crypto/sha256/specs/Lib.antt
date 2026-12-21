@@ -1,0 +1,9 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `Fips` is the standard, and all that the contracts of `SHA256` and `SHA224` mention.
+
+pub mod Fips
+pub mod Internal
+pub from Fips use *
+pub from Internal use *

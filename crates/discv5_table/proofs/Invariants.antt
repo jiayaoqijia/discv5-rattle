@@ -1,0 +1,25 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.discv5_table.crate.given use
+    distance-distance-given, distance-id_at-given, distance-is_closer-given, table-insert-given, table-pause-given,
+    table-place-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌-◌, ◌≡◌, ◌≤◌, ◌<◌
+
+abbrev pub distance-distance {𝓁} : distance-distance-given {𝓁, _}
+distance-distance = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 32 - now.i; }
+
+abbrev pub distance-is_closer {𝓁} : distance-is_closer-given {𝓁, _}
+distance-is_closer = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 32 - now.i; }
+
+abbrev pub distance-id_at {𝓁} : distance-id_at-given {𝓁, _}
+distance-id_at = record { loop-i = λ now. ⊤; loop-i-measure = λ now. 32 - now.i; }
+
+abbrev pub table-place {𝓁} : table-place-given {𝓁, _}
+table-place = record { loop-i = λ now. ⊤; loop-i-measure = λ now. length now.nodes - now.i; }
+
+abbrev pub table-pause {𝓁} : table-pause-given {𝓁, _}
+table-pause = record { loop-left = λ now. ⊤; loop-left-measure = λ now. now.left; }
+
+abbrev pub table-insert {𝓁} : table-insert-given {𝓁, _}
+table-insert = record { loop-at = λ now. ⊤; loop-at-measure = λ now. now.at; }

@@ -1,0 +1,32 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the contracts of the streaming functions say. The functions on whole messages don't mention it.
+
+from Prim.Native.Nat use ℕ
+from Rattle.hmac_sha2.specs.Fips use each_xor
+use Rattle.sha256.specs as sha256
+use Rattle.sha512.specs as sha512
+from Rattle.sha256.types use SHA256_CTX
+from Rattle.sha512.types use SHA512_CTX
+from std.List use List, [], ◌++◌
+
+-- A context of the hash function that has taken in `message`.
+
+abbrev pub Took256 : List ℕ → List ℕ → SHA256_CTX → Type 0
+Took256 iv message c = sha256.Holds iv message c.h c.data c.num c.len
+
+abbrev pub Took512 : List ℕ → List ℕ → SHA512_CTX → Type 0
+Took512 iv message c = sha512.Holds iv message c.h c.data c.num c.len
+
+-- The three contexts of a MAC with the key `k0`: for the text so far, and for starting the inner and the outer hash.
+
+pub record Keyed256 (iv k0 text : List ℕ) (now inner outer : SHA256_CTX) : Type 0 where
+  pub text_in : Took256 iv (each_xor 0x36 k0 ++ text) now
+  pub inner_start : Took256 iv (each_xor 0x36 k0) inner
+  pub outer_start : Took256 iv (each_xor 0x5c k0) outer
+
+pub record Keyed512 (iv k0 text : List ℕ) (now inner outer : SHA512_CTX) : Type 0 where
+  pub text_in : Took512 iv (each_xor 0x36 k0 ++ text) now
+  pub inner_start : Took512 iv (each_xor 0x36 k0) inner
+  pub outer_start : Took512 iv (each_xor 0x5c k0) outer

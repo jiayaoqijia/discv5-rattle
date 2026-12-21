@@ -1,0 +1,18 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "ciphers",
+    root = "src/main.rt",
+    o3 = True,
+    whole_program = True,
+    deps = [
+        "//crates/discv5_aes",
+        "//crates/discv5_hashes",
+        "//crypto/aes_core",
+        "//crypto/aes_ctr",
+        "//crypto/aes_gcm",
+        "//crypto/hkdf_sha2",
+        "//crypto/sha256",
+        "@rattle//library/std",
+    ],
+)

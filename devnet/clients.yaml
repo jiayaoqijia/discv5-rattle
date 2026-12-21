@@ -1,0 +1,15 @@
+# Six consensus clients, each with geth, to try discovery against.
+participants:
+  - el_type: geth
+    cl_type: lighthouse
+  - el_type: geth
+    cl_type: prysm
+  - el_type: geth
+    cl_type: teku
+  - el_type: geth
+    cl_type: nimbus
+  - el_type: geth
+    cl_type: lodestar
+  - el_type: geth
+    cl_type: grandine
+additional_services: []

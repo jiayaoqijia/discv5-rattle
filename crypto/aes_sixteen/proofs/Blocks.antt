@@ -1,0 +1,328 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The steps of a round, on one of the 16 blocks.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.aes_core.specs.Fips use mix_columns, mul, sum, xtimes
+from Rattle.aes_core.specs.Internal use bytes
+from Rattle.aes_core.specs.Lemmas.Keys use bytes-are
+from Rattle.aes_core.specs.Lemmas.Products use mul1, mul2, mul3, sorted, xtimes-xor
+from Rattle.aes_sixteen.crate.proofs.Bits use number-double, number-xor, value
+from Rattle.aes_sixteen.specs.Lemmas.Chunks use half-part
+from Rattle.aes_sixteen.specs.Layout use
+    Planes, bit, bits, block, block_of, byte_at, even_pairs, evens, half, high_halves, line, low_halves, number,
+    odd_pairs, odds, picked, plane, sixteen, turned1, turned2, xor
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.core.specs.Numbers.Simd use HasBytes
+from native.List use drop, get_elem?, get_or, length, length-drop, length-take, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Cases
+
+pub both : (P : ℕ → Type 0) → P 0 → P 1 → (h : ℕ) → h < 2 → P h
+both P p0 p1 zero below = p0
+both P p0 p1 (suc zero) below = p1
+both P p0 p1 (suc (suc h)) below = absurd omega
+
+pub each : (P : ℕ → Type 0) → P 0 → P 1 → P 2 → P 3 → P 4 → P 5 → P 6 → P 7 → (r : ℕ) → r < 8 → P r
+each P p0 p1 p2 p3 p4 p5 p6 p7 zero below = p0
+each P p0 p1 p2 p3 p4 p5 p6 p7 (suc zero) below = p1
+each P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc zero)) below = p2
+each P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc zero))) below = p3
+each P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc zero)))) below = p4
+each P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc zero))))) below = p5
+each P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc (suc zero)))))) below = p6
+each P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc (suc (suc zero))))))) below = p7
+each P p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc (suc (suc (suc r)))))))) below = absurd omega
+
+pub same16 : {A : Type 0} (f g : ℕ → A) → ((i : ℕ) → i < 16 → f i ≡ g i) → sixteen f ≡ sixteen g
+same16 f g is j =
+    [ is 0 omega j, is 1 omega j, is 2 omega j, is 3 omega j, is 4 omega j, is 5 omega j, is 6 omega j, is 7 omega j,
+      is 8 omega j, is 9 omega j, is 10 omega j, is 11 omega j, is 12 omega j, is 13 omega j, is 14 omega j,
+      is 15 omega j ]
+
+-- ---- Vectors, lane by lane
+
+abbrev pub lanes : ℕ → (ℕ → ℕ) → List ℕ
+lanes zero f = []
+lanes (suc n) f = f 0 ∷ lanes n (λ i. f (suc i))
+
+pub spell : (n : ℕ) (x : List ℕ) → length x ≡ n → x ≡ lanes n (λ i. get_or x i 0)
+spell zero [] is = refl
+spell zero (y ∷ x) is = absurd omega
+spell (suc n) [] is = absurd omega
+spell (suc n) (y ∷ x) is = ap (λ rest. y ∷ rest) (spell n x omega)
+
+-- What a `swizzle` gives. The library counts the lanes of its vector twice.
+abbrev pub swizzled : (order x : List ℕ) → List ℕ
+swizzled order x = map (λ i. get_or (x ++ x) i 0) order
+
+-- It is the same `order` in both halves if that holds for a vector that is spelled out.
+pub same_order : (full order : List ℕ) (r : ℕ) →
+    ((x : List ℕ) → (h : ℕ) → h < 2 →
+      line (swizzled full (lanes 32 (λ i. get_or x i 0))) r h
+        ≡ picked false order (line (lanes 32 (λ i. get_or x i 0)) r h)) →
+    (x : List ℕ) → length x ≡ 32 → (h : ℕ) → h < 2 → line (swizzled full x) r h ≡ picked false order (line x r h)
+same_order full order r spelled x long h below =
+    subst (λ y. line (swizzled full y) r h ≡ picked false order (line y r h)) (sym (spell 32 x long))
+      (spelled x h below)
+
+-- ---- From bytes to planes and back. `column` is what `turn` puts into plane k.
+
+abbrev pub column : Planes → (k p : ℕ) → List Bool
+column q k p =
+    [ bit q.p0 k p, bit q.p1 k p, bit q.p2 k p, bit q.p3 k p, bit q.p4 k p, bit q.p5 k p, bit q.p6 k p, bit q.p7 k p ]
+
+abbrev pub byte_of : List Bool → ℕ
+byte_of l =
+    number (get_or l 0 false) (get_or l 1 false) (get_or l 2 false) (get_or l 3 false) (get_or l 4 false)
+      (get_or l 5 false) (get_or l 6 false) (get_or l 7 false)
+
+-- The planes of `t` came from the vectors of `q`.
+pub record Turned (q t : Planes) : Type 0 where
+  pub k0 : (p : ℕ) → bits t.p0 p ≡ column q 0 p
+  pub k1 : (p : ℕ) → bits t.p1 p ≡ column q 1 p
+  pub k2 : (p : ℕ) → bits t.p2 p ≡ column q 2 p
+  pub k3 : (p : ℕ) → bits t.p3 p ≡ column q 3 p
+  pub k4 : (p : ℕ) → bits t.p4 p ≡ column q 4 p
+  pub k5 : (p : ℕ) → bits t.p5 p ≡ column q 5 p
+  pub k6 : (p : ℕ) → bits t.p6 p ≡ column q 6 p
+  pub k7 : (p : ℕ) → bits t.p7 p ≡ column q 7 p
+
+-- Each swap takes two vectors, and these are the bits of the two that it gives.
+abbrev Both : (f g : (a b : List Bool) → List Bool) → (x y : List ℕ) → List ℕ × List ℕ → Type 0
+Both f g x y made =
+    ((p : ℕ) → bits made.0 p ≡ f (bits x p) (bits y p)) × ((p : ℕ) → bits made.1 p ≡ g (bits x p) (bits y p))
+
+abbrev pub Swap1 : (x y : List ℕ) → List ℕ × List ℕ → Type 0
+Swap1 = Both evens odds
+
+abbrev pub Swap2 : (x y : List ℕ) → List ℕ × List ℕ → Type 0
+Swap2 = Both even_pairs odd_pairs
+
+abbrev pub Swap4 : (x y : List ℕ) → List ℕ × List ℕ → Type 0
+Swap4 = Both low_halves high_halves
+
+pub turned-by : (q : Planes) (a01 a23 a45 a67 b02 b13 b46 b57 c04 c15 c26 c37 : List ℕ × List ℕ) →
+    Swap1 q.p0 q.p1 a01 → Swap1 q.p2 q.p3 a23 → Swap1 q.p4 q.p5 a45 → Swap1 q.p6 q.p7 a67 →
+    Swap2 a01.0 a23.0 b02 → Swap2 a01.1 a23.1 b13 → Swap2 a45.0 a67.0 b46 → Swap2 a45.1 a67.1 b57 →
+    Swap4 b02.0 b46.0 c04 → Swap4 b13.0 b57.0 c15 → Swap4 b02.1 b46.1 c26 → Swap4 b13.1 b57.1 c37 →
+    Turned q
+      (record {
+        p0 = c04.0; p1 = c15.0; p2 = c26.0; p3 = c37.0; p4 = c04.1; p5 = c15.1; p6 = c26.1; p7 = c37.1;
+      })
+turned-by q a01 a23 a45 a67 b02 b13 b46 b57 c04 c15 c26 c37 is_a01 is_a23 is_a45 is_a67 is_b02 is_b13 is_b46 is_b57
+    is_c04 is_c15 is_c26 is_c37 =
+    record {
+      k0 = λ p.
+        is_c04.0 p ∙ (λ i. low_halves (is_b02.0 p i) (is_b46.0 p i))
+        ∙ (λ i. low_halves (even_pairs (is_a01.0 p i) (is_a23.0 p i)) (even_pairs (is_a45.0 p i) (is_a67.0 p i)));
+      k1 = λ p.
+        is_c15.0 p ∙ (λ i. low_halves (is_b13.0 p i) (is_b57.0 p i))
+        ∙ (λ i. low_halves (even_pairs (is_a01.1 p i) (is_a23.1 p i)) (even_pairs (is_a45.1 p i) (is_a67.1 p i)));
+      k2 = λ p.
+        is_c26.0 p ∙ (λ i. low_halves (is_b02.1 p i) (is_b46.1 p i))
+        ∙ (λ i. low_halves (odd_pairs (is_a01.0 p i) (is_a23.0 p i)) (odd_pairs (is_a45.0 p i) (is_a67.0 p i)));
+      k3 = λ p.
+        is_c37.0 p ∙ (λ i. low_halves (is_b13.1 p i) (is_b57.1 p i))
+        ∙ (λ i. low_halves (odd_pairs (is_a01.1 p i) (is_a23.1 p i)) (odd_pairs (is_a45.1 p i) (is_a67.1 p i)));
+      k4 = λ p.
+        is_c04.1 p ∙ (λ i. high_halves (is_b02.0 p i) (is_b46.0 p i))
+        ∙ (λ i. high_halves (even_pairs (is_a01.0 p i) (is_a23.0 p i)) (even_pairs (is_a45.0 p i) (is_a67.0 p i)));
+      k5 = λ p.
+        is_c15.1 p ∙ (λ i. high_halves (is_b13.0 p i) (is_b57.0 p i))
+        ∙ (λ i. high_halves (even_pairs (is_a01.1 p i) (is_a23.1 p i)) (even_pairs (is_a45.1 p i) (is_a67.1 p i)));
+      k6 = λ p.
+        is_c26.1 p ∙ (λ i. high_halves (is_b02.1 p i) (is_b46.1 p i))
+        ∙ (λ i. high_halves (odd_pairs (is_a01.0 p i) (is_a23.0 p i)) (odd_pairs (is_a45.0 p i) (is_a67.0 p i)));
+      k7 = λ p.
+        is_c37.1 p ∙ (λ i. high_halves (is_b13.1 p i) (is_b57.1 p i))
+        ∙ (λ i. high_halves (odd_pairs (is_a01.1 p i) (is_a23.1 p i)) (odd_pairs (is_a45.1 p i) (is_a67.1 p i)));
+    }
+
+abbrev pub Small : List ℕ → Type 0
+Small x = (p : ℕ) → p < 32 → get_or x p 0 < 256
+
+into_at : (q t : Planes) → Turned q t → (r p : ℕ) → r < 8 → Small (plane q r) → p < 32 →
+    byte_at t r p ≡ get_or (plane q r) p 0
+into_at q t is r p below small in_x =
+    each
+      (λ r. byte_at t r p ≡ byte_of (bits (plane q r) p))
+      (from 0) (from 1) (from 2) (from 3) (from 4) (from 5) (from 6) (from 7) r below
+    ∙ value (plane q r) p (small p in_x)
+  where
+    nth : List Bool → ℕ → Bool
+    nth l k = get_or l k false
+    from : (r : ℕ) →
+        number (nth (bits t.p0 p) r) (nth (bits t.p1 p) r) (nth (bits t.p2 p) r) (nth (bits t.p3 p) r)
+          (nth (bits t.p4 p) r) (nth (bits t.p5 p) r) (nth (bits t.p6 p) r) (nth (bits t.p7 p) r)
+        ≡ number (nth (column q 0 p) r) (nth (column q 1 p) r) (nth (column q 2 p) r) (nth (column q 3 p) r)
+          (nth (column q 4 p) r) (nth (column q 5 p) r) (nth (column q 6 p) r) (nth (column q 7 p) r)
+    from r i =
+        number (nth (is.k0 p i) r) (nth (is.k1 p i) r) (nth (is.k2 p i) r) (nth (is.k3 p i) r)
+          (nth (is.k4 p i) r) (nth (is.k5 p i) r) (nth (is.k6 p i) r) (nth (is.k7 p i) r)
+
+pub turned-into : (q t : Planes) → Turned q t → ((r : ℕ) → r < 8 → Small (plane q r)) →
+    (r h : ℕ) → r < 8 → h < 2 → block t r h ≡ half (plane q r) h
+turned-into q t is small r h below low =
+    same16 _ _ (λ i inside. into_at q t is r (16 * h + i) below (small r below) omega)
+
+back_at : (q t : Planes) → Turned q t → (r p : ℕ) → r < 8 → Small (plane t r) → p < 32 →
+    get_or (plane t r) p 0 ≡ byte_at q r p
+back_at q t is r p below small in_x =
+    sym (value (plane t r) p (small p in_x))
+    ∙ each (λ r. byte_of (bits (plane t r) p) ≡ byte_at q r p)
+        (ap byte_of (is.k0 p)) (ap byte_of (is.k1 p)) (ap byte_of (is.k2 p)) (ap byte_of (is.k3 p))
+        (ap byte_of (is.k4 p)) (ap byte_of (is.k5 p)) (ap byte_of (is.k6 p)) (ap byte_of (is.k7 p)) r below
+
+pub turned-back : (q t : Planes) → Turned q t → ((r : ℕ) → r < 8 → Small (plane t r)) →
+    (r h : ℕ) → r < 8 → h < 2 → half (plane t r) h ≡ block q r h
+turned-back q t is small r h below low =
+    same16 _ _ (λ i inside. back_at q t is r (16 * h + i) below (small r below) omega)
+
+-- ---- A block from its lines of bits
+
+abbrev pub from_lines : (l0 l1 l2 l3 l4 l5 l6 l7 : List Bool) → List ℕ
+from_lines l0 l1 l2 l3 l4 l5 l6 l7 =
+    sixteen (λ i.
+      number (get_or l0 i false) (get_or l1 i false) (get_or l2 i false) (get_or l3 i false) (get_or l4 i false)
+        (get_or l5 i false) (get_or l6 i false) (get_or l7 i false))
+
+-- ---- The sum of two bytes, and XTIMES
+
+pub summed : (s t u : Planes) (r h : ℕ) →
+    ((p : ℕ) → bit u.p0 r p ≡ xor (bit s.p0 r p) (bit t.p0 r p)) →
+    ((p : ℕ) → bit u.p1 r p ≡ xor (bit s.p1 r p) (bit t.p1 r p)) →
+    ((p : ℕ) → bit u.p2 r p ≡ xor (bit s.p2 r p) (bit t.p2 r p)) →
+    ((p : ℕ) → bit u.p3 r p ≡ xor (bit s.p3 r p) (bit t.p3 r p)) →
+    ((p : ℕ) → bit u.p4 r p ≡ xor (bit s.p4 r p) (bit t.p4 r p)) →
+    ((p : ℕ) → bit u.p5 r p ≡ xor (bit s.p5 r p) (bit t.p5 r p)) →
+    ((p : ℕ) → bit u.p6 r p ≡ xor (bit s.p6 r p) (bit t.p6 r p)) →
+    ((p : ℕ) → bit u.p7 r p ≡ xor (bit s.p7 r p) (bit t.p7 r p)) →
+    block u r h ≡ sum (block s r h) (block t r h)
+unfolding sum
+summed s t u r h e0 e1 e2 e3 e4 e5 e6 e7 =
+    same16 _ (λ i. bit_xor (byte_at s r (16 * h + i)) (byte_at t r (16 * h + i))) (λ i inside.
+      let p : ℕ = 16 * h + i in
+        (λ j. number (e0 p j) (e1 p j) (e2 p j) (e3 p j) (e4 p j) (e5 p j) (e6 p j) (e7 p j))
+        ∙ number-xor _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _)
+
+pub doubled : (s : Planes) (x1 x3 x4 : List ℕ) (r h : ℕ) →
+    ((p : ℕ) → bit x1 r p ≡ xor (bit s.p0 r p) (bit s.p7 r p)) →
+    ((p : ℕ) → bit x3 r p ≡ xor (bit s.p2 r p) (bit s.p7 r p)) →
+    ((p : ℕ) → bit x4 r p ≡ xor (bit s.p3 r p) (bit s.p7 r p)) →
+    (let u : Planes =
+      record { p0 = s.p7; p1 = x1; p2 = s.p1; p3 = x3; p4 = x4; p5 = s.p4; p6 = s.p5; p7 = s.p6 } in block u r h)
+      ≡ map xtimes (block s r h)
+doubled s x1 x3 x4 r h e1 e3 e4 =
+    same16 _ (λ i. xtimes (byte_at s r (16 * h + i))) (λ i inside.
+      let p : ℕ = 16 * h + i in
+        (λ j. number (bit s.p7 r p) (e1 p j) (bit s.p1 r p) (e3 p j) (e4 p j) (bit s.p4 r p) (bit s.p5 r p)
+          (bit s.p6 r p))
+        ∙ number-double _ _ _ _ _ _ _ _)
+
+-- ---- MIXCOLUMNS, as the code adds it up
+
+number-small : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → number b0 b1 b2 b3 b4 b5 b6 b7 < 256
+number-small b0 b1 b2 b3 b4 b5 b6 b7 =
+    omega (one b0 1, one b1 2, one b2 4, one b3 8, one b4 16, one b5 32, one b6 64, one b7 128)
+  where
+    one : (b : Bool) (n : ℕ) → cond b n 0 ≤ n
+    one true n = omega
+    one false n = omega
+
+pub byte-small : (s : Planes) (r p : ℕ) → byte_at s r p < 256
+byte-small s r p = number-small _ _ _ _ _ _ _ _
+
+abbrev pub mixing : List ℕ → List ℕ
+mixing s =
+    let next : List ℕ = picked 0 turned1 s in
+    let pairs : List ℕ = sum s next in sum (map xtimes pairs) (sum next (picked 0 turned2 pairs))
+
+row0 : (a b c d : ℕ) → a < 256 → b < 256 →
+    bit_xor (xtimes (bit_xor a b)) (bit_xor b (bit_xor c d))
+      ≡ bit_xor (bit_xor (bit_xor (mul 2 a) (mul 3 b)) (mul 1 c)) (mul 1 d)
+row0 a b c d p q = ap (λ x. bit_xor x (bit_xor b (bit_xor c d))) (xtimes-xor a b p q) ∙ simp (mul1, mul2, mul3, sorted)
+
+row1 : (a b c d : ℕ) → b < 256 → c < 256 →
+    bit_xor (xtimes (bit_xor b c)) (bit_xor c (bit_xor d a))
+      ≡ bit_xor (bit_xor (bit_xor (mul 1 a) (mul 2 b)) (mul 3 c)) (mul 1 d)
+row1 a b c d p q = ap (λ x. bit_xor x (bit_xor c (bit_xor d a))) (xtimes-xor b c p q) ∙ simp (mul1, mul2, mul3, sorted)
+
+row2 : (a b c d : ℕ) → c < 256 → d < 256 →
+    bit_xor (xtimes (bit_xor c d)) (bit_xor d (bit_xor a b))
+      ≡ bit_xor (bit_xor (bit_xor (mul 1 a) (mul 1 b)) (mul 2 c)) (mul 3 d)
+row2 a b c d p q = ap (λ x. bit_xor x (bit_xor d (bit_xor a b))) (xtimes-xor c d p q) ∙ simp (mul1, mul2, mul3, sorted)
+
+row3 : (a b c d : ℕ) → d < 256 → a < 256 →
+    bit_xor (xtimes (bit_xor d a)) (bit_xor a (bit_xor b c))
+      ≡ bit_xor (bit_xor (bit_xor (mul 3 a) (mul 1 b)) (mul 1 c)) (mul 2 d)
+row3 a b c d p q = ap (λ x. bit_xor x (bit_xor a (bit_xor b c))) (xtimes-xor d a p q) ∙ simp (mul1, mul2, mul3, sorted)
+
+pub mixing-is : (f : ℕ → ℕ) → ((i : ℕ) → f i < 256) → mixing (sixteen f) ≡ mix_columns (sixteen f)
+unfolding mix_columns sum
+mixing-is f small j =
+    [ row0 (f 0) (f 1) (f 2) (f 3) (small 0) (small 1) j, row1 (f 0) (f 1) (f 2) (f 3) (small 1) (small 2) j,
+      row2 (f 0) (f 1) (f 2) (f 3) (small 2) (small 3) j, row3 (f 0) (f 1) (f 2) (f 3) (small 3) (small 0) j,
+      row0 (f 4) (f 5) (f 6) (f 7) (small 4) (small 5) j, row1 (f 4) (f 5) (f 6) (f 7) (small 5) (small 6) j,
+      row2 (f 4) (f 5) (f 6) (f 7) (small 6) (small 7) j, row3 (f 4) (f 5) (f 6) (f 7) (small 7) (small 4) j,
+      row0 (f 8) (f 9) (f 10) (f 11) (small 8) (small 9) j, row1 (f 8) (f 9) (f 10) (f 11) (small 9) (small 10) j,
+      row2 (f 8) (f 9) (f 10) (f 11) (small 10) (small 11) j, row3 (f 8) (f 9) (f 10) (f 11) (small 11) (small 8) j,
+      row0 (f 12) (f 13) (f 14) (f 15) (small 12) (small 13) j,
+      row1 (f 12) (f 13) (f 14) (f 15) (small 13) (small 14) j,
+      row2 (f 12) (f 13) (f 14) (f 15) (small 14) (small 15) j,
+      row3 (f 12) (f 13) (f 14) (f 15) (small 15) (small 12) j ]
+
+-- ---- The vectors that the code begins with
+
+pub read : {A : Type 0} (l : List A) (i : ℕ) (x nothing : A) → get_elem? l i ≡ some x → get_or l i nothing ≡ x
+read [] i x nothing is = absurd (none-ne-some x is)
+read (y ∷ l) zero x nothing is = some-injective _ _ is
+read (y ∷ l) (suc i) x nothing is = read l i x nothing is
+
+-- A vector of 32 bytes that came from 4 words
+pub from_words : (x w : List ℕ) (a b : ℕ) → length x ≡ 32 → w ≡ [ a, b, a, b ] → HasBytes 8 4 w x → (h : ℕ) → h < 2 →
+    half x h ≡ bytes a ++ bytes b
+from_words x w a b long is each_word h below =
+    subst (λ y. half y h ≡ own y (2 * h) ++ own y (2 * h + 1)) (sym (spell 32 x long))
+      (both
+        (λ h.
+          let y : List ℕ = lanes 32 (λ i. get_or x i 0) in half y h ≡ own y (2 * h) ++ own y (2 * h + 1))
+        refl refl h below)
+    ∙ both (λ h. own x (2 * h) ++ own x (2 * h + 1) ≡ bytes a ++ bytes b)
+        (ap₂ ◌++◌ (word 0 omega ∙ sym (bytes-are a)) (word 1 omega ∙ sym (bytes-are b)))
+        (ap₂ ◌++◌ (word 2 omega ∙ sym (bytes-are a)) (word 3 omega ∙ sym (bytes-are b))) h below
+  where
+    own : List ℕ → ℕ → List ℕ
+    own y i = take 8 (drop (8 * i) y)
+    word : (i : ℕ) → i < 4 → own x i ≡ little_endian 8 (get_or [ a, b, a, b ] i 0)
+    word i inside = each_word i inside ∙ ap (λ l. little_endian 8 (get_or l i 0)) is
+
+-- The vectors that the code loads are the parts of its input.
+pub loaded : (inp v0 v1 v2 v3 v4 v5 v6 v7 : List ℕ) →
+    v0 ≡ take 32 (drop (32 * 0) inp) → v1 ≡ take 32 (drop (32 * 1) inp) → v2 ≡ take 32 (drop (32 * 2) inp) →
+    v3 ≡ take 32 (drop (32 * 3) inp) → v4 ≡ take 32 (drop (32 * 4) inp) → v5 ≡ take 32 (drop (32 * 5) inp) →
+    v6 ≡ take 32 (drop (32 * 6) inp) → v7 ≡ take 32 (drop (32 * 7) inp) → (r : ℕ) → r < 8 →
+    get_or [ v0, v1, v2, v3, v4, v5, v6, v7 ] r [] ≡ take 32 (drop (32 * r) inp)
+loaded inp v0 v1 v2 v3 v4 v5 v6 v7 e0 e1 e2 e3 e4 e5 e6 e7 =
+    each (λ r. get_or [ v0, v1, v2, v3, v4, v5, v6, v7 ] r [] ≡ take 32 (drop (32 * r) inp)) e0 e1 e2 e3 e4 e5 e6 e7
+
+-- Block 2r + h of a text of 16 blocks is half h of its vector r.
+pub block-half : (x : List ℕ) (r h : ℕ) → length x ≡ 256 → r < 8 → h < 2 →
+    block_of x (2 * r + h) ≡ half (take 32 (drop (32 * r) x)) h
+block-half x r h size below low =
+    let y : List ℕ = take 32 (drop (32 * r) x) in
+    let long : length y ≡ 32 = omega (length-take 32 (drop (32 * r) x), length-drop (32 * r) x, size, below) in
+      half-part x r h low
+      ∙ subst (λ y. take 16 (drop (16 * h) y) ≡ half y h) (sym (spell 32 y long))
+          (both
+            (λ h.
+              let y : List ℕ = lanes 32 (λ i. get_or y i 0) in take 16 (drop (16 * h) y) ≡ half y h)
+            refl refl h low)
+
+pub by-halves : (P : ℕ → Type 0) → ((r h : ℕ) → r < 8 → h < 2 → P (2 * r + h)) → (j : ℕ) → j < 16 → P j
+by-halves P each_half j below = subst P {x = 2 * (j / 2) + j % 2} omega (each_half (j / 2) (j % 2) omega omega)

@@ -1,0 +1,146 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What one step of each loop does, from what the code reads to what the spec says.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.sha256.crate.proofs.Chain use bytes_of-append, next-round, paste-front
+from Rattle.sha256.specs.Fips use
+    add, big_sigma0, big_sigma1, bytes_of, ch, compress, expand, k256, maj, round, rounds, schedule, small_sigma0,
+    small_sigma1, sums, word_at
+from Rattle.sha256.specs.Internal use paste
+from native.List use elements, get_elem?, get_or, length, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+pub read : (l : List ℕ) (i x : ℕ) → get_elem? l i ≡ some x → get_or l i 0 ≡ x
+read [] i x is = absurd cc
+read (y ∷ l) zero x is = cc
+read (y ∷ l) (suc i) x is = read l i x is
+
+pub read-next : (l : List ℕ) (i x : ℕ) → get_elem? l i ≡ some x → take (suc i) l ≡ take i l ++ [ x ]
+read-next [] i x is = absurd cc
+read-next (y ∷ l) zero x is = cc
+read-next (y ∷ l) (suc i) x is = ap (λ rest. y ∷ rest) (read-next l i x is)
+
+-- ---- The schedule
+
+pub word_at-is : (m : List ℕ) (t b0 b1 b2 b3 : ℕ) → get_elem? m (4 * t) ≡ some b0 →
+    get_elem? m (4 * t + 1) ≡ some b1 → get_elem? m (4 * t + 2) ≡ some b2 →
+    get_elem? m (4 * t + 3) ≡ some b3 →
+    b0 * 256 ^ 3 + (b1 * 256 ^ 2 + (b2 * 256 ^ 1 + (b3 * 256 ^ 0 + 0))) ≡ word_at m t
+unfolding word_at
+word_at-is m t b0 b1 b2 b3 is0 is1 is2 is3 =
+    let r0 : get_or m (4 * t) 0 ≡ b0 = read m (4 * t) b0 is0 in
+    let r1 : get_or m (4 * t + 1) 0 ≡ b1 = read m (4 * t + 1) b1 is1 in
+    let r2 : get_or m (4 * t + 2) 0 ≡ b2 = read m (4 * t + 2) b2 is2 in
+    let r3 : get_or m (4 * t + 3) 0 ≡ b3 = read m (4 * t + 3) b3 is3 in omega
+
+back : (w : List ℕ) (t i x : ℕ) → i < t → get_elem? w i ≡ some x → get_or (take t w) i 0 ≡ x
+back w t i x before is = grind (elements, read w i x is)
+
+pub expand-is : (w : List ℕ) (t w2 w7 w15 w16 : ℕ) → 16 ≤ t → get_elem? w (t - 2) ≡ some w2 →
+    get_elem? w (t - 7) ≡ some w7 → get_elem? w (t - 15) ≡ some w15 →
+    get_elem? w (t - 16) ≡ some w16 →
+    add (add (add (small_sigma1 w2) w7) (small_sigma0 w15)) w16 ≡ expand (take t w) t
+unfolding expand
+expand-is w t w2 w7 w15 w16 late is2 is7 is15 is16 =
+    let r2 : get_or (take t w) (t - 2) 0 ≡ w2 = back w t (t - 2) w2 omega is2 in
+    let r7 : get_or (take t w) (t - 7) 0 ≡ w7 = back w t (t - 7) w7 omega is7 in
+    let r15 : get_or (take t w) (t - 15) 0 ≡ w15 = back w t (t - 15) w15 omega is15 in
+    let r16 : get_or (take t w) (t - 16) 0 ≡ w16 = back w t (t - 16) w16 omega is16 in
+      ap (λ x. add (add (add (small_sigma1 x) w7) (small_sigma0 w15)) w16) (sym r2)
+      ∙ ap (λ x. add (add (add (small_sigma1 (get_or (take t w) (t - 2) 0)) x) (small_sigma0 w15)) w16) (sym r7)
+      ∙ ap (λ x. add (add (add (small_sigma1 (get_or (take t w) (t - 2) 0)) (get_or (take t w) (t - 7) 0))
+          (small_sigma0 x)) w16) (sym r15)
+      ∙ ap (add (add (add (small_sigma1 (get_or (take t w) (t - 2) 0)) (get_or (take t w) (t - 7) 0))
+          (small_sigma0 (get_or (take t w) (t - 15) 0)))) (sym r16)
+
+-- The same, from the results of the steps that the code takes.
+pub expanded : (w : List ℕ) (t w2 w7 w15 w16 s1 r1 s0 r2 r3 : ℕ) → 16 ≤ t →
+    get_elem? w (t - 2) ≡ some w2 → get_elem? w (t - 7) ≡ some w7 →
+    get_elem? w (t - 15) ≡ some w15 → get_elem? w (t - 16) ≡ some w16 → s1 ≡ small_sigma1 w2 →
+    r1 ≡ add s1 w7 → s0 ≡ small_sigma0 w15 → r2 ≡ add r1 s0 → r3 ≡ add r2 w16 →
+    r3 ≡ expand (take t w) t
+expanded w t w2 w7 w15 w16 s1 r1 s0 r2 r3 late is2 is7 is15 is16 e1 e2 e3 e4 e5 =
+    e5
+    ∙ ap (λ x. add x w16) (e4 ∙ ap (add r1) e3 ∙ ap (λ x. add x (small_sigma0 w15)) (e2 ∙ ap (λ x. add x w7) e1))
+    ∙ expand-is w t w2 w7 w15 w16 late is2 is7 is15 is16
+
+-- ---- The rounds
+
+pub round-is : (a b c d e f g h t k x : ℕ) (w start : List ℕ) → get_elem? k256 t ≡ some k →
+    get_elem? w t ≡ some x → [ a, b, c, d, e, f, g, h ] ≡ rounds t w start →
+    [ add (add (add (add (add h (big_sigma1 e)) (ch e f g)) k) x) (add (big_sigma0 a) (maj a b c)), a, b,
+      c, add d (add (add (add (add h (big_sigma1 e)) (ch e f g)) k) x), e, f, g ]
+    ≡ rounds (t + 1) w start
+unfolding round
+round-is a b c d e f g h t k x w start is_k is_x so_far =
+    ap (λ y. round [ a, b, c, d, e, f, g, h ] y x) (sym (read k256 t k is_k))
+    ∙ ap (round [ a, b, c, d, e, f, g, h ] (get_or k256 t 0)) (sym (read w t x is_x))
+    ∙ next-round w start [ a, b, c, d, e, f, g, h ] t so_far
+
+pub round-done : (a b c d e f g h t k x s1 r1 r2 r3 r4 t1 s0 m t2 a2 e2 : ℕ) (w start : List ℕ) →
+    get_elem? k256 t ≡ some k → get_elem? w t ≡ some x →
+    [ a, b, c, d, e, f, g, h ] ≡ rounds t w start → s1 ≡ big_sigma1 e → r1 ≡ add h s1 →
+    r2 ≡ ch e f g → r3 ≡ add r1 r2 → r4 ≡ add r3 k → t1 ≡ add r4 x → s0 ≡ big_sigma0 a →
+    m ≡ maj a b c → t2 ≡ add s0 m → a2 ≡ add t1 t2 → e2 ≡ add d t1 →
+    [ a2, a, b, c, e2, e, f, g ] ≡ rounds (t + 1) w start
+round-done a b c d e f g h t k x s1 r1 r2 r3 r4 t1 s0 m t2 a2 e2 w start is_k is_x so_far i1 i2 i3 i4 i5
+    i6 i7 i8 i9 i10 i11 =
+    let first : t1 ≡ add (add (add (add h (big_sigma1 e)) (ch e f g)) k) x =
+      i6 ∙ ap (λ y. add y x) (i5 ∙ ap (λ y. add y k)
+        (i4 ∙ ap (add r1) i3 ∙ ap (λ y. add y (ch e f g)) (i2 ∙ ap (add h) i1))) in
+    let second : t2 ≡ add (big_sigma0 a) (maj a b c) = i9 ∙ ap (add s0) i8 ∙ ap (λ y. add y (maj a b c)) i7 in
+    let third : a2 ≡ add (add (add (add (add h (big_sigma1 e)) (ch e f g)) k) x) (add (big_sigma0 a) (maj a b c)) =
+      i10 ∙ ap (add t1) second ∙ ap (λ y. add y (add (big_sigma0 a) (maj a b c))) first in
+    let fifth : e2 ≡ add d (add (add (add (add h (big_sigma1 e)) (ch e f g)) k) x) = i11 ∙ ap (add d) first in
+      ap (λ y. [ y, a, b, c, e2, e, f, g ]) third
+      ∙ ap (λ y. [ add (add (add (add (add h (big_sigma1 e)) (ch e f g)) k) x) (add (big_sigma0 a) (maj a b c)), a, b, c, y, e, f, g ]) fifth
+      ∙ round-is a b c d e f g h t k x w start is_k is_x so_far
+
+pub eight : (l : List ℕ) (x0 x1 x2 x3 x4 x5 x6 x7 : ℕ) → length l ≡ 8 → get_elem? l 0 ≡ some x0 →
+    get_elem? l 1 ≡ some x1 → get_elem? l 2 ≡ some x2 → get_elem? l 3 ≡ some x3 →
+    get_elem? l 4 ≡ some x4 → get_elem? l 5 ≡ some x5 → get_elem? l 6 ≡ some x6 →
+    get_elem? l 7 ≡ some x7 → l ≡ [ x0, x1, x2, x3, x4, x5, x6, x7 ]
+eight [] _ _ _ _ _ _ _ _ size _ _ _ _ _ _ _ _ = absurd omega
+eight (a ∷ []) _ _ _ _ _ _ _ _ size _ _ _ _ _ _ _ _ = absurd omega
+eight (a ∷ b ∷ []) _ _ _ _ _ _ _ _ size _ _ _ _ _ _ _ _ = absurd omega
+eight (a ∷ b ∷ c ∷ []) _ _ _ _ _ _ _ _ size _ _ _ _ _ _ _ _ = absurd omega
+eight (a ∷ b ∷ c ∷ d ∷ []) _ _ _ _ _ _ _ _ size _ _ _ _ _ _ _ _ = absurd omega
+eight (a ∷ b ∷ c ∷ d ∷ e ∷ []) _ _ _ _ _ _ _ _ size _ _ _ _ _ _ _ _ = absurd omega
+eight (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ []) _ _ _ _ _ _ _ _ size _ _ _ _ _ _ _ _ = absurd omega
+eight (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ []) _ _ _ _ _ _ _ _ size _ _ _ _ _ _ _ _ = absurd omega
+eight (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ []) x0 x1 x2 x3 x4 x5 x6 x7 size is0 is1 is2 is3 is4 is5 is6 is7 = cc
+eight (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ i ∷ l) _ _ _ _ _ _ _ _ size _ _ _ _ _ _ _ _ = absurd omega
+
+pub sums-is : (a b c d e f g h x0 x1 x2 x3 x4 x5 x6 x7 : ℕ) (hash m : List ℕ) →
+    [ a, b, c, d, e, f, g, h ] ≡ rounds 64 (schedule 64 m) hash →
+    hash ≡ [ x0, x1, x2, x3, x4, x5, x6, x7 ] →
+    [ add a x0, add b x1, add c x2, add d x3, add e x4, add f x5, add g x6, add h x7 ]
+    ≡ compress hash m
+unfolding compress sums
+sums-is a b c d e f g h x0 x1 x2 x3 x4 x5 x6 x7 hash m is_state is_hash =
+    ap (sums [ a, b, c, d, e, f, g, h ]) (sym is_hash) ∙ ap (λ s. sums s hash) is_state
+
+-- ---- The digest
+
+pub bytes-next : (md hash : List ℕ) (i w : ℕ) → 4 * i + 4 ≤ length md → get_elem? hash i ≡ some w →
+    take (4 * i) md ≡ bytes_of (take i hash) →
+    take (4 * (i + 1))
+      (paste (4 * i) md [ w / 2 ^ 24 % 256, w / 2 ^ 16 % 256, w / 2 ^ 8 % 256, w / 2 ^ 0 % 256 ])
+    ≡ bytes_of (take (i + 1) hash)
+unfolding bytes_of
+bytes-next md hash i w fits is so_far =
+    let new : List ℕ = [ w / 2 ^ 24 % 256, w / 2 ^ 16 % 256, w / 2 ^ 8 % 256, w / 2 ^ 0 % 256 ] in
+    let at : 4 * (i + 1) ≡ 4 * i + 4 = omega in
+    let after : i + 1 ≡ suc i = omega in
+    let low : w / 2 ^ 0 % 256 ≡ w % 256 = omega in
+      ap (λ n. take n (paste (4 * i) md new)) at
+      ∙ paste-front (4 * i) md new omega
+      ∙ ap (λ l. l ++ new) so_far
+      ∙ ap (λ b. bytes_of (take i hash) ++ [ w / 2 ^ 24 % 256, w / 2 ^ 16 % 256, w / 2 ^ 8 % 256, b ]) low
+      ∙ sym (bytes_of-append (take i hash) [ w ])
+      ∙ ap bytes_of (sym (read-next hash i w is))
+      ∙ ap (λ n. bytes_of (take n hash)) (sym after)

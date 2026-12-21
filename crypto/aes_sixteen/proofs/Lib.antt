@@ -1,0 +1,511 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves. The lemmas that they cite are beside this file.
+
+from Rattle.aes_sixteen.specs.Lemmas.Chunks use written
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Bits
+pub mod Blocks
+pub mod Circuit
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.aes_core.specs.Fips use
+    cipher, encrypt, mix_columns, round_key, rounds, schedule, shift_rows, sub_bytes, sum, xtimes
+from Rattle.aes_core.specs.Internal use bytes
+from Rattle.aes_core.specs.Lemmas.Keys use held
+from Rattle.aes_sixteen.crate.needs use
+    AES_encrypt16-returns-goal, encrypt_vectors-loop-i-init-goal, encrypt_vectors-loop-i-preserved-goal,
+    encrypt_vectors-returns-goal, impl-AES_PLANES-new-loop-i-init-goal, impl-AES_PLANES-new-loop-i-preserved-goal,
+    impl-AES_PLANES-new-returns-goal, joined-loop-r-init-goal, joined-loop-r-preserved-goal, planes-and-returns-goal,
+    planes-not-returns-goal, planes-swap1-returns-clause-first-goal, planes-swap1-returns-clause-second-goal,
+    planes-swap2-returns-clause-first-goal, planes-swap2-returns-clause-second-goal,
+    planes-swap4-returns-clause-first-goal, planes-swap4-returns-clause-second-goal,
+    planes-turn-returns-clause-back-goal, planes-turn-returns-clause-into-goal, planes-xor-returns-goal,
+    repeated-returns-goal, sbox-sub_bytes-returns-goal, steps-add-returns-goal, steps-column_turn1-returns-goal,
+    steps-column_turn2-returns-goal, steps-double-returns-goal, steps-mix_columns-returns-goal,
+    steps-row_shift-returns-goal, steps-shift_rows-returns-goal, steps-turn1-returns-goal, steps-turn2-returns-goal
+from Rattle.aes_sixteen.crate.proofs.Bits use
+    bit-and, bit-not, bit-xor, eight, first1, first2, first4, second1, second2, second4, shl, shr, swapped
+from Rattle.aes_sixteen.crate.proofs.Blocks use
+    Small, block-half, both, by-halves, byte-small, doubled, each, from_lines, from_words, loaded, mixing-is, read,
+    same16, same_order, summed, turned-back, turned-by, turned-into
+from Rattle.aes_sixteen.crate.proofs.Circuit use gates-by
+from Rattle.aes_sixteen.specs.Layout use
+    Planes, bit, block, block_of, byte_at, half, none, number, picked, plane, shifted, turned1,
+    turned2
+from Rattle.core.specs.Lemmas.Auto use auto
+from native.List use drop, get_or, get_or-replicate, get_or-set-ne, get_or-set_same, length, replicate, set, take
+from std.Bool use not
+from std.List use List, [], map, zip_with, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+-- ---- The gates, and the swaps
+
+pub planes-xor-returns {𝓁} : planes-xor-returns-goal {𝓁}
+planes-xor-returns known r p =
+    bit-xor known.args.a known.args.b known.bitxor.result r p known.ranges.a-length known.ranges.b-length
+      known.bitxor.ensures.value
+
+pub planes-and-returns {𝓁} : planes-and-returns-goal {𝓁}
+planes-and-returns known r p =
+    bit-and known.args.a known.args.b known.bitand.result r p known.ranges.a-length known.ranges.b-length
+      known.bitand.ensures.value
+
+pub planes-not-returns {𝓁} : planes-not-returns-goal {𝓁}
+planes-not-returns known r p below in_x =
+    bit-not known.args.a known.splat.result known.bitxor.result r p known.ranges.a-length below in_x
+      known.splat.ensures.value known.splat.range-length known.bitxor.ensures.value
+
+pub planes-swap1-returns-clause-first {𝓁} : planes-swap1-returns-clause-first-goal {𝓁}
+unfolding bit
+planes-swap1-returns-clause-first known p =
+    ap eight
+      (swapped 1 0x55 omega refl refl refl known.args.a known.args.b known.shr.result known.bitxor.result
+        known.bitand-t.result known.shl.result known.bitxor-2.result known.bitxor-3.result known.ranges.a-length
+        known.ranges.b-length known.shr.range-length known.bitxor.range-length known.bitand-t.range-length
+        known.shl.range-length
+        (known.shr.ensures.value ∙ ap (zip_with shr known.args.a) known.splat.ensures.value)
+        known.bitxor.ensures.value
+        (known.bitand-t.ensures.value ∙ ap (zip_with bit_and known.bitxor.result) known.splat-2.ensures.value)
+        (known.shl.ensures.value ∙ ap (zip_with shl known.bitand-t.result) known.splat-3.ensures.value)
+        known.bitxor-2.ensures.value known.bitxor-3.ensures.value p).0
+    ∙ first1 (get_or known.args.a p 0) (get_or known.args.b p 0)
+
+pub planes-swap1-returns-clause-second {𝓁} : planes-swap1-returns-clause-second-goal {𝓁}
+unfolding bit
+planes-swap1-returns-clause-second known p =
+    ap eight
+      (swapped 1 0x55 omega refl refl refl known.args.a known.args.b known.shr.result known.bitxor.result
+        known.bitand-t.result known.shl.result known.bitxor-2.result known.bitxor-3.result known.ranges.a-length
+        known.ranges.b-length known.shr.range-length known.bitxor.range-length known.bitand-t.range-length
+        known.shl.range-length
+        (known.shr.ensures.value ∙ ap (zip_with shr known.args.a) known.splat.ensures.value)
+        known.bitxor.ensures.value
+        (known.bitand-t.ensures.value ∙ ap (zip_with bit_and known.bitxor.result) known.splat-2.ensures.value)
+        (known.shl.ensures.value ∙ ap (zip_with shl known.bitand-t.result) known.splat-3.ensures.value)
+        known.bitxor-2.ensures.value known.bitxor-3.ensures.value p).1
+    ∙ second1 (get_or known.args.a p 0) (get_or known.args.b p 0)
+
+pub planes-swap2-returns-clause-first {𝓁} : planes-swap2-returns-clause-first-goal {𝓁}
+unfolding bit
+planes-swap2-returns-clause-first known p =
+    ap eight
+      (swapped 2 0x33 omega refl refl refl known.args.a known.args.b known.shr.result known.bitxor.result
+        known.bitand-t.result known.shl.result known.bitxor-2.result known.bitxor-3.result known.ranges.a-length
+        known.ranges.b-length known.shr.range-length known.bitxor.range-length known.bitand-t.range-length
+        known.shl.range-length
+        (known.shr.ensures.value ∙ ap (zip_with shr known.args.a) known.splat.ensures.value)
+        known.bitxor.ensures.value
+        (known.bitand-t.ensures.value ∙ ap (zip_with bit_and known.bitxor.result) known.splat-2.ensures.value)
+        (known.shl.ensures.value ∙ ap (zip_with shl known.bitand-t.result) known.splat-3.ensures.value)
+        known.bitxor-2.ensures.value known.bitxor-3.ensures.value p).0
+    ∙ first2 (get_or known.args.a p 0) (get_or known.args.b p 0)
+
+pub planes-swap2-returns-clause-second {𝓁} : planes-swap2-returns-clause-second-goal {𝓁}
+unfolding bit
+planes-swap2-returns-clause-second known p =
+    ap eight
+      (swapped 2 0x33 omega refl refl refl known.args.a known.args.b known.shr.result known.bitxor.result
+        known.bitand-t.result known.shl.result known.bitxor-2.result known.bitxor-3.result known.ranges.a-length
+        known.ranges.b-length known.shr.range-length known.bitxor.range-length known.bitand-t.range-length
+        known.shl.range-length
+        (known.shr.ensures.value ∙ ap (zip_with shr known.args.a) known.splat.ensures.value)
+        known.bitxor.ensures.value
+        (known.bitand-t.ensures.value ∙ ap (zip_with bit_and known.bitxor.result) known.splat-2.ensures.value)
+        (known.shl.ensures.value ∙ ap (zip_with shl known.bitand-t.result) known.splat-3.ensures.value)
+        known.bitxor-2.ensures.value known.bitxor-3.ensures.value p).1
+    ∙ second2 (get_or known.args.a p 0) (get_or known.args.b p 0)
+
+pub planes-swap4-returns-clause-first {𝓁} : planes-swap4-returns-clause-first-goal {𝓁}
+unfolding bit
+planes-swap4-returns-clause-first known p =
+    ap eight
+      (swapped 4 0x0f omega refl refl refl known.args.a known.args.b known.shr.result known.bitxor.result
+        known.bitand-t.result known.shl.result known.bitxor-2.result known.bitxor-3.result known.ranges.a-length
+        known.ranges.b-length known.shr.range-length known.bitxor.range-length known.bitand-t.range-length
+        known.shl.range-length
+        (known.shr.ensures.value ∙ ap (zip_with shr known.args.a) known.splat.ensures.value)
+        known.bitxor.ensures.value
+        (known.bitand-t.ensures.value ∙ ap (zip_with bit_and known.bitxor.result) known.splat-2.ensures.value)
+        (known.shl.ensures.value ∙ ap (zip_with shl known.bitand-t.result) known.splat-3.ensures.value)
+        known.bitxor-2.ensures.value known.bitxor-3.ensures.value p).0
+    ∙ first4 (get_or known.args.a p 0) (get_or known.args.b p 0)
+
+pub planes-swap4-returns-clause-second {𝓁} : planes-swap4-returns-clause-second-goal {𝓁}
+unfolding bit
+planes-swap4-returns-clause-second known p =
+    ap eight
+      (swapped 4 0x0f omega refl refl refl known.args.a known.args.b known.shr.result known.bitxor.result
+        known.bitand-t.result known.shl.result known.bitxor-2.result known.bitxor-3.result known.ranges.a-length
+        known.ranges.b-length known.shr.range-length known.bitxor.range-length known.bitand-t.range-length
+        known.shl.range-length
+        (known.shr.ensures.value ∙ ap (zip_with shr known.args.a) known.splat.ensures.value)
+        known.bitxor.ensures.value
+        (known.bitand-t.ensures.value ∙ ap (zip_with bit_and known.bitxor.result) known.splat-2.ensures.value)
+        (known.shl.ensures.value ∙ ap (zip_with shl known.bitand-t.result) known.splat-3.ensures.value)
+        known.bitxor-2.ensures.value known.bitxor-3.ensures.value p).1
+    ∙ second4 (get_or known.args.a p 0) (get_or known.args.b p 0)
+
+-- ---- Bytes to planes, and back
+
+pub planes-turn-returns-clause-into {𝓁} : planes-turn-returns-clause-into-goal {𝓁}
+planes-turn-returns-clause-into known r h below low =
+    let q : Planes =
+      record {
+        p0 = known.fields_of-q.p0; p1 = known.fields_of-q.p1; p2 = known.fields_of-q.p2; p3 = known.fields_of-q.p3;
+        p4 = known.fields_of-q.p4; p5 = known.fields_of-q.p5; p6 = known.fields_of-q.p6; p7 = known.fields_of-q.p7;
+      } in
+    turned-into q _
+      (turned-by q _ _ _ _ _ _ _ _ _ _ _ _
+        (known.swap1-a0.ensures.first, known.swap1-a0.ensures.second)
+        (known.swap1-a2.ensures.first, known.swap1-a2.ensures.second)
+        (known.swap1-a4.ensures.first, known.swap1-a4.ensures.second)
+        (known.swap1-a6.ensures.first, known.swap1-a6.ensures.second)
+        (known.swap2-b0.ensures.first, known.swap2-b0.ensures.second)
+        (known.swap2-b1.ensures.first, known.swap2-b1.ensures.second)
+        (known.swap2-b4.ensures.first, known.swap2-b4.ensures.second)
+        (known.swap2-b5.ensures.first, known.swap2-b5.ensures.second)
+        (known.swap4-p0.ensures.first, known.swap4-p0.ensures.second)
+        (known.swap4-p1.ensures.first, known.swap4-p1.ensures.second)
+        (known.swap4-p2.ensures.first, known.swap4-p2.ensures.second)
+        (known.swap4-p3.ensures.first, known.swap4-p3.ensures.second))
+      (each (λ r. Small (plane q r)) known.ranges-fields_of-q.q-p0-lanes known.ranges-fields_of-q.q-p1-lanes
+        known.ranges-fields_of-q.q-p2-lanes known.ranges-fields_of-q.q-p3-lanes known.ranges-fields_of-q.q-p4-lanes
+        known.ranges-fields_of-q.q-p5-lanes known.ranges-fields_of-q.q-p6-lanes known.ranges-fields_of-q.q-p7-lanes)
+      r h below low
+    ∙ ap (λ q. half (plane q r) h) (sym known.fields_of-q.is)
+
+pub planes-turn-returns-clause-back {𝓁} : planes-turn-returns-clause-back-goal {𝓁}
+planes-turn-returns-clause-back known r h below low =
+    let q : Planes =
+      record {
+        p0 = known.fields_of-q.p0; p1 = known.fields_of-q.p1; p2 = known.fields_of-q.p2; p3 = known.fields_of-q.p3;
+        p4 = known.fields_of-q.p4; p5 = known.fields_of-q.p5; p6 = known.fields_of-q.p6; p7 = known.fields_of-q.p7;
+      } in
+    let t : Planes =
+      record {
+        p0 = known.swap4-p0.result.0; p1 = known.swap4-p1.result.0; p2 = known.swap4-p2.result.0;
+        p3 = known.swap4-p3.result.0; p4 = known.swap4-p0.result.1; p5 = known.swap4-p1.result.1;
+        p6 = known.swap4-p2.result.1; p7 = known.swap4-p3.result.1;
+      } in
+    turned-back q t
+      (turned-by q _ _ _ _ _ _ _ _ _ _ _ _
+        (known.swap1-a0.ensures.first, known.swap1-a0.ensures.second)
+        (known.swap1-a2.ensures.first, known.swap1-a2.ensures.second)
+        (known.swap1-a4.ensures.first, known.swap1-a4.ensures.second)
+        (known.swap1-a6.ensures.first, known.swap1-a6.ensures.second)
+        (known.swap2-b0.ensures.first, known.swap2-b0.ensures.second)
+        (known.swap2-b1.ensures.first, known.swap2-b1.ensures.second)
+        (known.swap2-b4.ensures.first, known.swap2-b4.ensures.second)
+        (known.swap2-b5.ensures.first, known.swap2-b5.ensures.second)
+        (known.swap4-p0.ensures.first, known.swap4-p0.ensures.second)
+        (known.swap4-p1.ensures.first, known.swap4-p1.ensures.second)
+        (known.swap4-p2.ensures.first, known.swap4-p2.ensures.second)
+        (known.swap4-p3.ensures.first, known.swap4-p3.ensures.second))
+      (each (λ r. Small (plane t r)) known.swap4-p0.range-field-0-lanes known.swap4-p1.range-field-0-lanes
+        known.swap4-p2.range-field-0-lanes known.swap4-p3.range-field-0-lanes known.swap4-p0.range-field-1-lanes
+        known.swap4-p1.range-field-1-lanes known.swap4-p2.range-field-1-lanes known.swap4-p3.range-field-1-lanes)
+      r h below low
+    ∙ ap (λ q. block q r h) (sym known.fields_of-q.is)
+
+-- ---- The S-box
+
+pub sbox-sub_bytes-returns {𝓁} : sbox-sub_bytes-returns-goal {𝓁}
+sbox-sub_bytes-returns known r h below low =
+    same16 _ _ (λ i inside.
+      let p : ℕ = 16 * h + i in
+      let in_x : p < 32 = omega in
+        (λ j.
+          number (known.not.ensures.value r p below in_x j) (known.not-2.ensures.value r p below in_x j)
+            (bit known.xor-s5.result r p) (bit known.xor-s4.result r p) (bit known.xor-s3.result r p)
+            (known.not-3.ensures.value r p below in_x j) (known.not-4.ensures.value r p below in_x j)
+            (bit known.xor-s0.result r p))
+        ∙ gates-by _ _ _ _ _ _ _ _
+          _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+          _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+          _ _ _ _ _ _ _
+          (known.xor-y14.ensures.value r p) (known.xor-y13.ensures.value r p) (known.xor-y9.ensures.value r p)
+          (known.xor-y8.ensures.value r p) (known.xor-t0.ensures.value r p) (known.xor-y1.ensures.value r p)
+          (known.xor-y4.ensures.value r p) (known.xor-y12.ensures.value r p) (known.xor-y2.ensures.value r p)
+          (known.xor-y5.ensures.value r p) (known.xor-y3.ensures.value r p) (known.xor-t1.ensures.value r p)
+          (known.xor-y15.ensures.value r p) (known.xor-y20.ensures.value r p) (known.xor-y6.ensures.value r p)
+          (known.xor-y10.ensures.value r p) (known.xor-y11.ensures.value r p) (known.xor-y7.ensures.value r p)
+          (known.xor-y17.ensures.value r p) (known.xor-y19.ensures.value r p) (known.xor-y16.ensures.value r p)
+          (known.xor-y21.ensures.value r p) (known.xor-y18.ensures.value r p) (known.and-t2.ensures.value r p)
+          (known.and-t3.ensures.value r p) (known.xor-t4.ensures.value r p) (known.and-t5.ensures.value r p)
+          (known.xor-t6.ensures.value r p) (known.and-t7.ensures.value r p) (known.and-t8.ensures.value r p)
+          (known.xor-t9.ensures.value r p) (known.and-t10.ensures.value r p) (known.xor-t11.ensures.value r p)
+          (known.and-t12.ensures.value r p) (known.and-t13.ensures.value r p) (known.xor-t14.ensures.value r p)
+          (known.and-t15.ensures.value r p) (known.xor-t16.ensures.value r p) (known.xor-t17.ensures.value r p)
+          (known.xor-t18.ensures.value r p) (known.xor-t19.ensures.value r p) (known.xor-t20.ensures.value r p)
+          (known.xor-t21.ensures.value r p) (known.xor-t22.ensures.value r p) (known.xor-t23.ensures.value r p)
+          (known.xor-t24.ensures.value r p) (known.xor-t25.ensures.value r p) (known.and-t26.ensures.value r p)
+          (known.xor-t27.ensures.value r p) (known.and-t28.ensures.value r p) (known.xor-t29.ensures.value r p)
+          (known.xor-t30.ensures.value r p) (known.xor-t31.ensures.value r p) (known.and-t32.ensures.value r p)
+          (known.xor-t33.ensures.value r p) (known.xor-t34.ensures.value r p) (known.xor-t35.ensures.value r p)
+          (known.and-t36.ensures.value r p) (known.xor-t37.ensures.value r p) (known.xor-t38.ensures.value r p)
+          (known.and-t39.ensures.value r p) (known.xor-t40.ensures.value r p) (known.xor-t41.ensures.value r p)
+          (known.xor-t42.ensures.value r p) (known.xor-t43.ensures.value r p) (known.xor-t44.ensures.value r p)
+          (known.xor-t45.ensures.value r p) (known.and-z0.ensures.value r p) (known.and-z1.ensures.value r p)
+          (known.and-z2.ensures.value r p) (known.and-z3.ensures.value r p) (known.and-z4.ensures.value r p)
+          (known.and-z5.ensures.value r p) (known.and-z6.ensures.value r p) (known.and-z7.ensures.value r p)
+          (known.and-z8.ensures.value r p) (known.and-z9.ensures.value r p) (known.and-z10.ensures.value r p)
+          (known.and-z11.ensures.value r p) (known.and-z12.ensures.value r p) (known.and-z13.ensures.value r p)
+          (known.and-z14.ensures.value r p) (known.and-z15.ensures.value r p) (known.and-z16.ensures.value r p)
+          (known.and-z17.ensures.value r p) (known.xor-t46.ensures.value r p) (known.xor-t47.ensures.value r p)
+          (known.xor-t48.ensures.value r p) (known.xor-t49.ensures.value r p) (known.xor-t50.ensures.value r p)
+          (known.xor-t51.ensures.value r p) (known.xor-t52.ensures.value r p) (known.xor-t53.ensures.value r p)
+          (known.xor-t54.ensures.value r p) (known.xor-t55.ensures.value r p) (known.xor-t56.ensures.value r p)
+          (known.xor-t57.ensures.value r p) (known.xor-t58.ensures.value r p) (known.xor-t59.ensures.value r p)
+          (known.xor-t60.ensures.value r p) (known.xor-t61.ensures.value r p) (known.xor-t62.ensures.value r p)
+          (known.xor-t63.ensures.value r p) (known.xor-t64.ensures.value r p) (known.xor-t65.ensures.value r p)
+          (known.xor-t66.ensures.value r p) (known.xor-s0.ensures.value r p) (known.xor-s6.ensures.value r p)
+          (known.xor-s7.ensures.value r p) (known.xor-t67.ensures.value r p) (known.xor-s3.ensures.value r p)
+          (known.xor-s4.ensures.value r p) (known.xor-s5.ensures.value r p) (known.xor-s1.ensures.value r p)
+          (known.xor-s2.ensures.value r p))
+    ∙ ap (λ s. sub_bytes (block s r h)) (sym known.fields_of-s.is)
+
+-- ---- The other steps
+
+pub steps-row_shift-returns {𝓁} : steps-row_shift-returns-goal {𝓁}
+unfolding bit
+steps-row_shift-returns known r h below =
+    same_order
+      [ 0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11, 16, 21, 26, 31, 20, 25, 30, 19, 24, 29, 18, 23, 28, 17,
+        22, 27 ]
+      shifted r (λ x. both _ refl refl) known.args.x known.ranges.x-length h below
+
+pub steps-column_turn1-returns {𝓁} : steps-column_turn1-returns-goal {𝓁}
+unfolding bit
+steps-column_turn1-returns known r h below =
+    same_order
+      [ 1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12, 17, 18, 19, 16, 21, 22, 23, 20, 25, 26, 27, 24, 29, 30,
+        31, 28 ]
+      turned1 r (λ x. both _ refl refl) known.args.x known.ranges.x-length h below
+
+pub steps-column_turn2-returns {𝓁} : steps-column_turn2-returns-goal {𝓁}
+unfolding bit
+steps-column_turn2-returns known r h below =
+    same_order
+      [ 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 18, 19, 16, 17, 22, 23, 20, 21, 26, 27, 24, 25, 30, 31,
+        28, 29 ]
+      turned2 r (λ x. both _ refl refl) known.args.x known.ranges.x-length h below
+
+pub steps-shift_rows-returns {𝓁} : steps-shift_rows-returns-goal {𝓁}
+unfolding shift_rows
+steps-shift_rows-returns known r h below =
+    (
+      λ j. from_lines (known.row_shift.ensures.value r h below j) (known.row_shift-2.ensures.value r h below j)
+        (known.row_shift-3.ensures.value r h below j) (known.row_shift-4.ensures.value r h below j)
+        (known.row_shift-5.ensures.value r h below j) (known.row_shift-6.ensures.value r h below j)
+        (known.row_shift-7.ensures.value r h below j) (known.row_shift-8.ensures.value r h below j))
+    ∙ ap (λ s. shift_rows (block s r h)) (sym known.fields_of-s.is)
+
+pub steps-turn1-returns {𝓁} : steps-turn1-returns-goal {𝓁}
+steps-turn1-returns known r h below =
+    (
+      λ j. from_lines (known.column_turn1.ensures.value r h below j) (known.column_turn1-2.ensures.value r h below j)
+        (known.column_turn1-3.ensures.value r h below j) (known.column_turn1-4.ensures.value r h below j)
+        (known.column_turn1-5.ensures.value r h below j) (known.column_turn1-6.ensures.value r h below j)
+        (known.column_turn1-7.ensures.value r h below j) (known.column_turn1-8.ensures.value r h below j))
+    ∙ ap (λ s. picked 0 turned1 (block s r h)) (sym known.fields_of-s.is)
+
+pub steps-turn2-returns {𝓁} : steps-turn2-returns-goal {𝓁}
+steps-turn2-returns known r h below =
+    (
+      λ j. from_lines (known.column_turn2.ensures.value r h below j) (known.column_turn2-2.ensures.value r h below j)
+        (known.column_turn2-3.ensures.value r h below j) (known.column_turn2-4.ensures.value r h below j)
+        (known.column_turn2-5.ensures.value r h below j) (known.column_turn2-6.ensures.value r h below j)
+        (known.column_turn2-7.ensures.value r h below j) (known.column_turn2-8.ensures.value r h below j))
+    ∙ ap (λ s. picked 0 turned2 (block s r h)) (sym known.fields_of-s.is)
+
+pub steps-add-returns {𝓁} : steps-add-returns-goal {𝓁}
+steps-add-returns known r h =
+    summed
+      (record {
+        p0 = known.fields_of-s.p0; p1 = known.fields_of-s.p1; p2 = known.fields_of-s.p2; p3 = known.fields_of-s.p3;
+        p4 = known.fields_of-s.p4; p5 = known.fields_of-s.p5; p6 = known.fields_of-s.p6; p7 = known.fields_of-s.p7;
+      })
+      (record {
+        p0 = known.fields_of-t.p0; p1 = known.fields_of-t.p1; p2 = known.fields_of-t.p2; p3 = known.fields_of-t.p3;
+        p4 = known.fields_of-t.p4; p5 = known.fields_of-t.p5; p6 = known.fields_of-t.p6; p7 = known.fields_of-t.p7;
+      })
+      _ r h (known.xor.ensures.value r)
+      (known.xor-2.ensures.value r) (known.xor-3.ensures.value r) (known.xor-4.ensures.value r)
+      (known.xor-5.ensures.value r) (known.xor-6.ensures.value r) (known.xor-7.ensures.value r)
+      (known.xor-8.ensures.value r)
+    ∙ ap₂ (λ s t. sum (block s r h) (block t r h)) (sym known.fields_of-s.is) (sym known.fields_of-t.is)
+
+pub steps-double-returns {𝓁} : steps-double-returns-goal {𝓁}
+steps-double-returns known r h =
+    doubled
+      (record {
+        p0 = known.fields_of-s.p0; p1 = known.fields_of-s.p1; p2 = known.fields_of-s.p2; p3 = known.fields_of-s.p3;
+        p4 = known.fields_of-s.p4; p5 = known.fields_of-s.p5; p6 = known.fields_of-s.p6; p7 = known.fields_of-s.p7;
+      })
+      known.xor.result known.xor-2.result known.xor-3.result r h
+      (known.xor.ensures.value r) (known.xor-2.ensures.value r) (known.xor-3.ensures.value r)
+    ∙ ap (λ s. map xtimes (block s r h)) (sym known.fields_of-s.is)
+
+pub steps-mix_columns-returns {𝓁} : steps-mix_columns-returns-goal {𝓁}
+steps-mix_columns-returns known r h below =
+    let s : List ℕ = block known.args.s r h in
+    let next : _ ≡ _ = known.turn1-next.ensures.value r h below in
+    let pairs : _ ≡ _ = known.add-pairs.ensures.value r h ∙ ap (sum s) next in
+      known.add-2.ensures.value r h
+      ∙ ap₂ sum (known.double.ensures.value r h ∙ ap (map xtimes) pairs)
+          (known.add.ensures.value r h
+          ∙ ap₂ sum next (known.turn2.ensures.value r h below ∙ ap (picked 0 turned2) pairs))
+      ∙ mixing-is (λ i. byte_at known.args.s r (16 * h + i)) (λ i. byte-small known.args.s r (16 * h + i))
+
+-- ---- The round keys
+
+pub repeated-returns {𝓁} : repeated-returns-goal {𝓁}
+repeated-returns known r h below low =
+    known.turn.ensures.into r h below low
+    ∙ each
+        (λ r.
+          let x : List ℕ = known.to_le_bytes-x.result in half (get_or [ x, x, x, x, x, x, x, x ] r []) h ≡ half x h)
+        refl refl refl refl refl refl refl refl r below
+    ∙ from_words known.to_le_bytes-x.result known.from_array.result known.args.a known.args.b
+        known.to_le_bytes-x.range-length known.from_array.ensures.value known.to_le_bytes-x.ensures.value h low
+
+pub impl-AES_PLANES-new-loop-i-init {𝓁} : impl-AES_PLANES-new-loop-i-init-goal {𝓁}
+impl-AES_PLANES-new-loop-i-init known =
+    (omega, omega, λ i r h before below low.
+      let only : i ≡ 0 = omega in
+      let rd : List ℕ = known.args.key.now.rd_key in
+        ap (λ i. block (get_or (replicate 15 known.repeated.result) i none) r h) only
+        ∙ ap (λ s. block s r h) (get_or-replicate known.repeated.result none 15 omega)
+        ∙ known.repeated.ensures.value r h below low
+        ∙ ap₂ (λ a b. bytes a ++ bytes b) (sym (read rd 0 _ 0 known.element-key-rd_key.is))
+            (sym (read rd 1 _ 0 known.element-key-rd_key-2.is))
+        ∙ ap (λ i. bytes (get_or rd (2 * i) 0) ++ bytes (get_or rd (2 * i + 1) 0)) (sym only))
+
+pub impl-AES_PLANES-new-loop-i-preserved {𝓁} : impl-AES_PLANES-new-loop-i-preserved-goal {𝓁}
+impl-AES_PLANES-new-loop-i-preserved known =
+    let n : ℕ = known.loop-i.i in
+    let keys : List Planes = known.loop-i.keys in
+    let new : Planes = known.repeated-keys.result in
+    let rd : List ℕ = known.args.key.now.rd_key in
+    let old : _ × _ × _ = known.loop-i.invariant in
+      (omega known.i.is, omega (known.i.is, known.loop-i-test.is), λ i r h before below low.
+        let cases : (i ≡ n) ⊎ (i < n) = omega (before, known.i.is) in
+          elim cases [
+            | inl is ↦
+              ap (λ i. block (get_or (set keys n new) i none) r h) is
+              ∙ ap (λ s. block s r h)
+                  (get_or-set_same keys n new none
+                    (omega (known.ranges-loop-i.keys-length, known.loop-i-test.is, known.ranges.key-invariant)))
+              ∙ known.repeated-keys.ensures.value r h below low
+              ∙ ap₂ (λ a b. bytes a ++ bytes b) (sym (read rd (2 * n) _ 0 known.element-key-rd_key-3.is))
+                  (sym (read rd (2 * n + 1) _ 0 known.element-key-rd_key-4.is))
+              ∙ ap (λ i. bytes (get_or rd (2 * i) 0) ++ bytes (get_or rd (2 * i + 1) 0)) (sym is)
+            | inr earlier ↦
+              let other : n ≢ i = omega in
+                ap (λ s. block s r h) (get_or-set-ne keys n i new none other) ∙ old.2 i r h earlier below low
+          ])
+
+pub impl-AES_PLANES-new-returns {𝓁} : impl-AES_PLANES-new-returns-goal {𝓁}
+impl-AES_PLANES-new-returns known k holds =
+    record {
+      number_of = holds.number;
+      planes_of = λ i r h within below low.
+        known.loop-i.invariant.2 i r h (omega (within, known.loop-i-test.is)) below low
+        ∙ held k known.args.key.now.rd_key known.args.key.now.rounds i holds
+            (omega (known.ranges.key-rd_key-length, known.ranges.key-invariant)) within;
+    }
+
+-- ---- All rounds
+
+pub encrypt_vectors-loop-i-init {𝓁} : encrypt_vectors-loop-i-init-goal {𝓁}
+unfolding rounds
+encrypt_vectors-loop-i-init known =
+    (omega, omega, λ k holds r h below low.
+      let inp : List ℕ = known.args.inp.now in
+        known.add_round_key-s.ensures.value r h
+        ∙ ap₂ sum
+            (known.turn.ensures.into r h below low
+            ∙ ap (λ v. half v h)
+                (loaded inp _ _ _ _ _ _ _ _ known.vector.ensures.value known.vector-2.ensures.value
+                  known.vector-3.ensures.value known.vector-4.ensures.value known.vector-5.ensures.value
+                  known.vector-6.ensures.value known.vector-7.ensures.value known.vector-8.ensures.value r below))
+            (ap (λ s. block s r h) (sym (read known.args.key.now.keys 0 _ none known.element-key-keys.is))
+            ∙ holds.planes_of 0 r h omega below low))
+
+pub encrypt_vectors-loop-i-preserved {𝓁} : encrypt_vectors-loop-i-preserved-goal {𝓁}
+unfolding rounds
+encrypt_vectors-loop-i-preserved known =
+    let i : ℕ = known.loop-i.i in
+    let old : _ × _ × _ = known.loop-i.invariant in
+    let now : i ≡ suc (i - 1) = omega old.0 in
+    let next : suc (i - 1) ≡ known.i.result - 1 = omega (old.0, known.i.is) in
+      (omega known.i.is, omega (known.i.is, known.loop-i-test.is, old.0), λ k holds r h below low.
+        let input : List ℕ = half (take 32 (drop (32 * r) known.args.inp.now)) h in
+          known.add_round_key-s-2.ensures.value r h
+          ∙ ap₂ sum
+              (known.mix_columns.ensures.value r h low
+              ∙ ap mix_columns
+                  (known.shift_rows.ensures.value r h low
+                  ∙ ap shift_rows
+                      (known.sub_bytes.ensures.value r h below low ∙ ap sub_bytes (old.2 k holds r h below low))))
+              (ap (λ s. block s r h) (sym (read known.args.key.now.keys i _ none known.element-key-keys-2.is))
+              ∙ holds.planes_of i r h (omega known.loop-i-test.is) below low
+              ∙ ap (round_key (schedule k)) now)
+          ∙ ap (λ n. rounds (schedule k) n input) next)
+
+pub encrypt_vectors-returns {𝓁} : encrypt_vectors-returns-goal {𝓁}
+unfolding cipher
+encrypt_vectors-returns known k holds r h below low =
+    let i : ℕ = known.loop-i.i in
+    let old : _ × _ × _ = known.loop-i.invariant in
+    let nr : ℕ = known.args.key.now.rounds in
+    let input : List ℕ = half (take 32 (drop (32 * r) known.args.inp.now)) h in
+    let last : i - 1 ≡ nr - 1 = omega (old.0, old.1, known.loop-i-test.is) in
+      ap (λ s. half (plane s r) h) (sym known.fields_of-t.is)
+      ∙ known.turn-t.ensures.back r h below low
+      ∙ known.add_round_key.ensures.value r h
+      ∙ ap₂ sum
+          (known.shift_rows-2.ensures.value r h low
+          ∙ ap shift_rows
+              (known.sub_bytes-2.ensures.value r h below low
+              ∙ ap sub_bytes (old.2 k holds r h below low ∙ ap (λ n. rounds (schedule k) n input) last)))
+          (ap (λ s. block s r h) (sym (read known.args.key.now.keys nr _ none known.element-key-keys-2.is))
+          ∙ holds.planes_of nr r h omega below low)
+      ∙ ap (λ n. cipher n (schedule k) input) holds.number_of
+
+-- ---- The bytes
+
+pub joined-loop-r-init {𝓁} : joined-loop-r-init-goal {𝓁}
+unfolding replicate
+joined-loop-r-init known = (omega, refl, λ q before. absurd (omega before))
+
+pub joined-loop-r-preserved {𝓁} : joined-loop-r-preserved-goal {𝓁}
+joined-loop-r-preserved known =
+    let out : List ℕ = known.loop-r.out in
+    let r : ℕ = known.loop-r.r in
+    let old : _ × _ × _ = known.loop-r.invariant in
+    let part : List ℕ = known.to_array-chunk_at_mut.result in
+      (omega (known.r.is, known.loop-r-test.is), known.ranges-returned-out.out-length, λ q below.
+        written (λ q. get_or known.args.v.now q []) out part (drop (32 * r + 32) out) known.borrow-as_mut_slice.new 32 r
+          (known.as_mut_slice.ensures.after
+          ∙ known.end-value-2
+          ∙ known.chunk_at_mut.ensures.after (ap length known.end-value ∙ known.to_array-chunk_at_mut.range-length)
+          ∙ ap₂ (λ l p. take (32 * r) l ++ p ++ drop (32 * r + 32) l) known.as_mut_slice.ensures.before known.end-value)
+          known.to_array-chunk_at_mut.range-length (omega (old.1, known.loop-r-test.is)) (λ q less. omega less)
+          (known.to_array-chunk_at_mut.ensures.value ∙ sym (read known.args.v.now r _ [] known.element-v.is)) old.2 q
+          (omega (below, known.r.is)))
+
+pub AES_encrypt16-returns {𝓁} : AES_encrypt16-returns-goal {𝓁}
+AES_encrypt16-returns known k holds =
+    by-halves (λ j. block_of known.joined.result j ≡ encrypt k (block_of known.args.inp.now j)) (λ r h below low.
+      block-half known.joined.result r h known.joined.range-length below low
+      ∙ ap (λ x. half x h) (known.joined.ensures.value r below)
+      ∙ known.encrypt_vectors.ensures.value k holds r h below low
+      ∙ ap (encrypt k) (sym (block-half known.args.inp.now r h known.ranges.inp-length below low)))

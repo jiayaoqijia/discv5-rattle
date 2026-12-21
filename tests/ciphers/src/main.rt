@@ -1,0 +1,144 @@
+// Compares this repository's AES, SHA-256 and HKDF with those of openssl-rattle, which are
+// proved to compute what the standards define. Cargo can't build this, since those use
+// Rattle's own syntax.
+
+#![dialect(Rust)]
+#![never_panics]
+#![targets("x86_64-linux")]
+
+use aes_core::{AES_KEY, AES_set_encrypt_key};
+use aes_ctr::AES_ctr128_encrypt;
+use aes_gcm::{AES_GCM_KEY, AES_GCM_open, AES_GCM_seal};
+use hkdf_sha2::HKDF_SHA256;
+use sha256::SHA256;
+use std::io::{Write, stdout};
+use std::process::ExitCode;
+
+const CASES: u32 = 20_000;
+
+/// Numbers with many patterns, always the same ones.
+struct Noise {
+    state: u64,
+}
+
+impl Noise {
+    fn next(&mut self) -> u64 {
+        self.state = self
+            .state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.state ^ self.state >> 29
+    }
+
+    fn below(&mut self, bound: u64) -> u64 {
+        self.next().checked_rem(bound).unwrap_or(0)
+    }
+
+    fn array<const N: usize>(&mut self) -> [u8; N] {
+        let mut out = [0; N];
+        for byte in out.iter_mut() {
+            *byte = self.next() as u8;
+        }
+        out
+    }
+
+    fn bytes(&mut self, most: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        for _ in 0..self.below(most.saturating_add(1)) {
+            out.push(self.next() as u8);
+        }
+        out
+    }
+}
+
+/// Whether counter mode gives the same, also when the counter overflows.
+fn same_stream(noise: &mut Noise) -> bool {
+    let key: [u8; 16] = noise.array();
+    let mut start: [u8; 16] = noise.array();
+    if noise.below(4) == 0 {
+        start = [0xff; 16];
+        start[15] = 0xff ^ noise.below(9) as u8;
+    }
+    let mut ours = noise.bytes(1300);
+    let mut theirs = ours.clone();
+    discv5_aes::mask(&key, &start, &mut ours);
+    let mut expanded = AES_KEY::new();
+    if AES_set_encrypt_key(&key, 128, &mut expanded) != 0 {
+        return false;
+    }
+    AES_ctr128_encrypt(&mut theirs, &expanded, &start);
+    ours == theirs
+}
+
+/// Whether GCM gives the same text and tag, and refuses the same wrong tags.
+fn same_seal(noise: &mut Noise) -> bool {
+    let key: [u8; 16] = noise.array();
+    let nonce: [u8; 12] = noise.array();
+    let ad = noise.bytes(400);
+    let text = noise.bytes(1300);
+    let Some(expanded) = AES_GCM_KEY::new(&key) else {
+        return false;
+    };
+    let mut ours = text.clone();
+    let mut theirs = text.clone();
+    let Some(tag) = discv5_aes::seal(&key, &nonce, &ad, &mut ours) else {
+        return false;
+    };
+    match AES_GCM_seal(&expanded, &nonce, &ad, &mut theirs) {
+        Ok(known) if known == tag && ours == theirs => {}
+        _ => return false,
+    }
+    let mut wrong = tag;
+    let at = noise.below(16) as usize;
+    if let Some(byte) = wrong.get_mut(at) {
+        *byte ^= 1 << (noise.below(8) % 8);
+    }
+    if discv5_aes::open(&key, &nonce, &ad, &mut ours, &wrong)
+        || AES_GCM_open(&expanded, &nonce, &ad, &mut theirs, &wrong).is_ok()
+        || ours != theirs
+    {
+        return false;
+    }
+    discv5_aes::open(&key, &nonce, &ad, &mut ours, &tag)
+        && AES_GCM_open(&expanded, &nonce, &ad, &mut theirs, &tag).is_ok()
+        && ours == text
+        && theirs == text
+}
+
+fn same_hash(noise: &mut Noise) -> bool {
+    let text = noise.bytes(600);
+    if discv5_hashes::sha256(&text) != SHA256(&text) {
+        return false;
+    }
+    let salt = noise.bytes(150);
+    let secret = noise.bytes(150);
+    let mut known = [0; 32];
+    HKDF_SHA256(&salt, &secret, &text, &mut known);
+    discv5_hashes::hkdf_sha256(&salt, &secret, &text) == known
+}
+
+fn main() -> ExitCode {
+    let mut noise = Noise { state: 1 };
+    let mut wrong = [0u32; 3];
+    for _ in 0..CASES {
+        if !same_stream(&mut noise) {
+            wrong[0] = wrong[0].saturating_add(1);
+        }
+        if !same_seal(&mut noise) {
+            wrong[1] = wrong[1].saturating_add(1);
+        }
+        if !same_hash(&mut noise) {
+            wrong[2] = wrong[2].saturating_add(1);
+        }
+    }
+    let [stream, seal, hash] = wrong;
+    let text = format!(
+        "of {CASES} cases each, {stream} differ for AES-CTR, {seal} for AES-GCM, {hash} for SHA-256 and HKDF\n"
+    );
+    let printed = stdout().write_all(text.as_bytes()).is_ok();
+    if printed && stream == 0 && seal == 0 && hash == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

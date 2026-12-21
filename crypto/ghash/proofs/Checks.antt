@@ -1,0 +1,23 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Two functions are the same on all numbers below n if the checker finds that they are, one after the other.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from native.Bool use eqb
+from std.Bool use Bool, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+unfoldable pub all_below : ℕ → (ℕ → ℕ) → (ℕ → ℕ) → Bool
+all_below zero _ _ = true
+all_below (suc n) f g = all_below n f g && eqb (f n) (g n)
+
+pub each_below : (n : ℕ) (f g : ℕ → ℕ) → all_below n f g ≡ true → (b : ℕ) → b < n → f b ≡ g b
+unfolding all_below
+each_below zero f g all b below = absurd omega
+each_below (suc n) f g all b below =
+    let case : (b < n) ⊎ (b ≡ n) = omega below in
+    let last : f n ≡ g n = grind only (all) in
+    let before : all_below n f g ≡ true = grind only (all) in
+      elim case [ | inl inside ↦ each_below n f g before b inside | inr is ↦ ap f is ∙ last ∙ ap g (sym is) ]

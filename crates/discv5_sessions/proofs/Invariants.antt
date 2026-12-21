@@ -1,0 +1,35 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.discv5_sessions.crate.given use
+    calls-impl-Calls-answer-given, calls-impl-Calls-with_nonce-given, sessions-find-given,
+    sessions-impl-Sessions-begin-given, sessions-impl-Sessions-receive_handshake-given,
+    sessions-impl-Sessions-send_call-given
+from RattleGenerated.Prelude use length, ℕ, ⊤, ◌-◌, ◌≡◌, ◌≤◌, ◌<◌
+
+abbrev pub calls-impl-Calls-with_nonce {𝓁} : calls-impl-Calls-with_nonce-given {𝓁, _}
+calls-impl-Calls-with_nonce = record { loop-i = λ now. ⊤; loop-i-measure = λ now. length now.self.list - now.i; }
+
+abbrev pub calls-impl-Calls-answer {𝓁} : calls-impl-Calls-answer-given {𝓁, _}
+calls-impl-Calls-answer = record { loop-at = λ now. ⊤; loop-at-measure = λ now. length now.self.list - now.at; }
+
+abbrev pub sessions-find {𝓁} : sessions-find-given {𝓁, _}
+sessions-find = record { loop-i = λ now. ⊤; loop-i-measure = λ now. length now.sessions - now.i; }
+
+abbrev pub sessions-impl-Sessions-send_call {𝓁} : sessions-impl-Sessions-send_call-given {𝓁, _}
+sessions-impl-Sessions-send_call = record {
+  loop-at = λ now. ⊤;
+  loop-at-measure = λ now. length now.self.calls.list - now.at;
+}
+
+abbrev pub sessions-impl-Sessions-begin {𝓁} : sessions-impl-Sessions-begin-given {𝓁, _}
+sessions-impl-Sessions-begin = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.self.sessions - now.i;
+}
+
+abbrev pub sessions-impl-Sessions-receive_handshake {𝓁} : sessions-impl-Sessions-receive_handshake-given {𝓁, _}
+sessions-impl-Sessions-receive_handshake = record {
+  loop-at = λ now. ⊤;
+  loop-at-measure = λ now. length now.self.challenges - now.at;
+}

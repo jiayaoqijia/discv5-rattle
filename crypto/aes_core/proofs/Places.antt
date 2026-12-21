@@ -1,0 +1,194 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Shifts by whole bytes, and masks that keep whole bytes: what ShiftRows and the rotations in MixColumns consist of.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.aes_core.crate.proofs.Bytes use and_of, bit_of-byte, byte-and, byte-small, or_of
+from Rattle.aes_core.specs.Internal use byte, bytes
+from Rattle.aes_core.specs.Lemmas.Keys use same8
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_and-zero, bit_or-zero, eq_of_test_bit-eq, test_bit, test_bit-mod-two-pow,
+    test_bit-mul-two-pow, zero-bit_or, zero-test_bit
+from native.Bool use leb, ltb
+from native.Nat use div-div-eq-div-mul, mod-eq_of_lt, pow-add
+from std.Bool use cond, false, true, ◌&&◌
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A shift by t bytes to the right.
+pub byte-down : (t j x : ℕ) → byte j (x / 2 ^ (8 * t)) ≡ byte (j + t) x
+unfolding byte
+byte-down t j x =
+    let at : 8 * t + 8 * j ≡ 8 * (j + t) = omega in
+      ap (λ n. n % 2 ^ 8)
+        (div-div-eq-div-mul x (2 ^ (8 * t)) (2 ^ (8 * j))
+        ∙ ap (λ n. x / n) (sym (pow-add 2 (8 * t) (8 * j)) ∙ ap (λ n. 2 ^ n) at))
+
+-- A shift by t bytes to the left, in a word of n bits.
+pub byte-up : (n t j x : ℕ) → 8 * j + 8 ≤ n → byte j (x * 2 ^ (8 * t) % 2 ^ n) ≡ cond (leb t j) (byte (j - t) x) 0
+byte-up n t j x fits = eq_of_test_bit-eq _ _ bit
+  where
+    left : (i : ℕ) → test_bit (byte j (x * 2 ^ (8 * t) % 2 ^ n)) i
+        ≡ (ltb i 8 && (ltb (8 * j + i) n && (leb (8 * t) (8 * j + i) && test_bit x (8 * j + i - 8 * t))))
+    left i =
+        bit_of-byte j (x * 2 ^ (8 * t) % 2 ^ n) i
+        ∙ ap (λ b. ltb i 8 && b)
+            (test_bit-mod-two-pow n (x * 2 ^ (8 * t)) (8 * j + i)
+            ∙ ap (λ b. ltb (8 * j + i) n && b) (test_bit-mul-two-pow (8 * t) x (8 * j + i)))
+    bit : (i : ℕ) → test_bit (byte j (x * 2 ^ (8 * t) % 2 ^ n)) i ≡ test_bit (cond (leb t j) (byte (j - t) x) 0) i
+    bit i =
+        let case : (8 ≤ i) ⊎ ((i < 8) × (t ≤ j) ⊎ (i < 8) × (j < t)) = omega in
+        let is : _ ≡ _ = left i in
+        elim case [
+          | inl out ↦
+            let one : ltb i 8 ≡ false = grind in
+            let right : test_bit (byte (j - t) x) i ≡ (ltb i 8 && test_bit x (8 * (j - t) + i)) =
+              bit_of-byte (j - t) x i in
+            let none : test_bit 0 i ≡ false = zero-test_bit i in
+            let split : (leb t j ≡ true) ⊎ (leb t j ≡ false) = grind in
+            elim split [
+              | inl up ↦ grind_qf only (is, one, right, up)
+              | inr low ↦ grind_qf only (is, one, none, low)
+            ]
+          | inr (inl up) ↦
+            let one : ltb i 8 ≡ true = grind in
+            let two : ltb (8 * j + i) n ≡ true = grind in
+            let three : leb (8 * t) (8 * j + i) ≡ true = grind in
+            let four : leb t j ≡ true = grind in
+            let at : 8 * j + i - 8 * t ≡ 8 * (j - t) + i = omega in
+            let moved : test_bit x (8 * j + i - 8 * t) ≡ test_bit x (8 * (j - t) + i) = ap (test_bit x) at in
+            let right : test_bit (byte (j - t) x) i ≡ (ltb i 8 && test_bit x (8 * (j - t) + i)) =
+              bit_of-byte (j - t) x i in grind_qf only (is, one, two, three, four, moved, right)
+          | inr (inr low) ↦
+            let three : leb (8 * t) (8 * j + i) ≡ false = grind in
+            let four : leb t j ≡ false = grind in
+            let none : test_bit 0 i ≡ false = zero-test_bit i in grind_qf only (is, three, four, none)
+        ]
+
+pub whole : (w j : ℕ) → bit_and (byte j w) 255 ≡ byte j w
+whole w j = bit_and-two-pow-sub-one 8 (byte j w) ∙ mod-eq_of_lt (byte-small j w)
+
+-- A masked word shifted by t bytes.
+
+pub down : (t j x m : ℕ) → byte j (bit_and x m / 2 ^ (8 * t)) ≡ bit_and (byte (j + t) x) (byte (j + t) m)
+down t j x m = byte-down t j (bit_and x m) ∙ byte-and (j + t) x m
+
+pub up : (t j x m : ℕ) → j < 8 →
+    byte j (bit_and x m * 2 ^ (8 * t) % 2 ^ 64) ≡ cond (leb t j) (bit_and (byte (j - t) x) (byte (j - t) m)) 0
+up t j x m below = byte-up 64 t j (bit_and x m) omega ∙ ap (λ n. cond (leb t j) n 0) (byte-and (j - t) x m)
+
+-- ---- One half of ShiftRows, in either direction. `x0` to `x5` are the words that the six parts come from, as
+-- functions from a place to the byte there.
+
+abbrev half : (x0 x1 x2 x3 x4 x5 : ℕ → ℕ) → ℕ → ℕ
+half x0 x1 x2 x3 x4 x5 j =
+    bit_or
+      (bit_or
+        (bit_or
+          (bit_or
+            (bit_or (bit_and (x0 j) (byte j 0x000000FF000000FF))
+              (bit_and (x1 (j + 4)) (byte (j + 4) 0x0000FF0000000000)))
+            (cond (leb 4 j) (bit_and (x2 (j - 4)) (byte (j - 4) 0x000000000000FF00)) 0))
+          (bit_and (x3 j) (byte j 0x00FF000000FF0000)))
+        (bit_and (x4 (j + 4)) (byte (j + 4) 0xFF00000000000000)))
+      (cond (leb 4 j) (bit_and (x5 (j - 4)) (byte (j - 4) 0x00000000FF000000)) 0)
+
+half-picks : (x0 x1 x2 x3 x4 x5 : ℕ → ℕ) →
+    ((j : ℕ) → bit_and (x0 j) 255 ≡ x0 j) →
+    ((j : ℕ) → bit_and (x1 j) 255 ≡ x1 j) →
+    ((j : ℕ) → bit_and (x2 j) 255 ≡ x2 j) →
+    ((j : ℕ) → bit_and (x3 j) 255 ≡ x3 j) →
+    ((j : ℕ) → bit_and (x4 j) 255 ≡ x4 j) →
+    ((j : ℕ) → bit_and (x5 j) 255 ≡ x5 j) →
+    (let h : ℕ → ℕ = half x0 x1 x2 x3 x4 x5 in [ h 0, h 1, h 2, h 3, h 4, h 5, h 6, h 7 ])
+      ≡ [ x0 0, x1 5, x3 2, x4 7, x0 4, x2 1, x3 6, x5 3 ]
+unfolding byte
+half-picks x0 x1 x2 x3 x4 x5 f0 f1 f2 f3 f4 f5 =
+    simp (f0, f1, f2, f3, f4, f5, bit_and-zero, bit_or-zero, zero-bit_or)
+
+pub half-is : (x0 x1 x2 x3 x4 x5 : ℕ) →
+    bytes
+        (bit_or
+          (bit_or
+            (bit_or
+              (bit_or
+                (bit_or (bit_and x0 0x000000FF000000FF) (bit_and x1 0x0000FF0000000000 / 2 ^ 32))
+                (bit_and x2 0x000000000000FF00 * 2 ^ 32 % 2 ^ 64))
+              (bit_and x3 0x00FF000000FF0000))
+            (bit_and x4 0xFF00000000000000 / 2 ^ 32))
+          (bit_and x5 0x00000000FF000000 * 2 ^ 32 % 2 ^ 64))
+      ≡ [ byte 0 x0, byte 5 x1, byte 2 x3, byte 7 x4, byte 4 x0, byte 1 x2, byte 6 x3, byte 3 x5 ]
+half-is x0 x1 x2 x3 x4 x5 =
+    let at : (x j : ℕ) → ℕ = λ x j. byte j x in
+    let h : (j : ℕ) → j < 8 → _ ≡ half (at x0) (at x1) (at x2) (at x3) (at x4) (at x5) j = λ j below.
+      or_of
+        (or_of
+          (or_of (or_of (or_of (and_of refl refl) (down 4 j x1 _)) (up 4 j x2 _ below)) (and_of refl refl))
+          (down 4 j x4 _))
+        (up 4 j x5 _ below) in
+      same8 (h 0 omega) (h 1 omega) (h 2 omega) (h 3 omega) (h 4 omega) (h 5 omega) (h 6 omega) (h 7 omega)
+      ∙ half-picks (at x0) (at x1) (at x2) (at x3) (at x4) (at x5) (whole x0) (whole x1) (whole x2) (whole x3)
+          (whole x4) (whole x5)
+
+-- ---- The rotations in MixColumns
+
+abbrev turn : (t m n : ℕ) → (ℕ → ℕ) → ℕ → ℕ
+turn t m n x j = bit_or (bit_and (x (j + t)) (byte (j + t) m)) (cond (leb t j) (bit_and (x (j - t)) (byte (j - t) n)) 0)
+
+turn-at : (t m n x j : ℕ) → j < 8 →
+    byte j (bit_or (bit_and x m / 2 ^ (8 * t)) (bit_and x n * 2 ^ (8 * t) % 2 ^ 64)) ≡ turn t m n (λ i. byte i x) j
+turn-at t m n x j below = or_of (down t j x m) (up t j x n below)
+
+turns-two : (x : ℕ → ℕ) → ((j : ℕ) → bit_and (x j) 255 ≡ x j) →
+    (let h : ℕ → ℕ = turn 2 0xFFFF0000FFFF0000 0x0000FFFF0000FFFF x in [ h 0, h 1, h 2, h 3, h 4, h 5, h 6, h 7 ])
+      ≡ [ x 2, x 3, x 0, x 1, x 6, x 7, x 4, x 5 ]
+unfolding byte
+turns-two x f = simp (f, bit_and-zero, bit_or-zero, zero-bit_or)
+
+pub turn-two : (x : ℕ) →
+    bytes (bit_or (bit_and x 0xFFFF0000FFFF0000 / 2 ^ 16) (bit_and x 0x0000FFFF0000FFFF * 2 ^ 16 % 2 ^ 64))
+      ≡ [ byte 2 x, byte 3 x, byte 0 x, byte 1 x, byte 6 x, byte 7 x, byte 4 x, byte 5 x ]
+turn-two x =
+    let h : (j : ℕ) → j < 8 → _ ≡ turn 2 0xFFFF0000FFFF0000 0x0000FFFF0000FFFF (λ i. byte i x) j =
+      turn-at 2 0xFFFF0000FFFF0000 0x0000FFFF0000FFFF x in
+      same8 (h 0 omega) (h 1 omega) (h 2 omega) (h 3 omega) (h 4 omega) (h 5 omega) (h 6 omega) (h 7 omega)
+      ∙ turns-two (λ i. byte i x) (whole x)
+
+swaps : (x : ℕ → ℕ) → ((j : ℕ) → bit_and (x j) 255 ≡ x j) →
+    (let h : ℕ → ℕ = turn 1 0xFF00FF00FF00FF00 0x00FF00FF00FF00FF x in [ h 0, h 1, h 2, h 3, h 4, h 5, h 6, h 7 ])
+      ≡ [ x 1, x 0, x 3, x 2, x 5, x 4, x 7, x 6 ]
+unfolding byte
+swaps x f = simp (f, bit_and-zero, bit_or-zero, zero-bit_or)
+
+pub swap-bytes : (x : ℕ) →
+    bytes (bit_or (bit_and x 0xFF00FF00FF00FF00 / 2 ^ 8) (bit_and x 0x00FF00FF00FF00FF * 2 ^ 8 % 2 ^ 64))
+      ≡ [ byte 1 x, byte 0 x, byte 3 x, byte 2 x, byte 5 x, byte 4 x, byte 7 x, byte 6 x ]
+swap-bytes x =
+    let h : (j : ℕ) → j < 8 → _ ≡ turn 1 0xFF00FF00FF00FF00 0x00FF00FF00FF00FF (λ i. byte i x) j =
+      turn-at 1 0xFF00FF00FF00FF00 0x00FF00FF00FF00FF x in
+      same8 (h 0 omega) (h 1 omega) (h 2 omega) (h 3 omega) (h 4 omega) (h 5 omega) (h 6 omega) (h 7 omega)
+      ∙ swaps (λ i. byte i x) (whole x)
+
+-- Here the masks stand after the shifts.
+
+abbrev next : (ℕ → ℕ) → ℕ → ℕ
+next x j =
+    bit_or (bit_and (x (j + 1)) (byte j 0x00FFFFFF00FFFFFF))
+      (bit_and (cond (leb 3 j) (x (j - 3)) 0) (byte j 0xFF000000FF000000))
+
+nexts : (x : ℕ → ℕ) → ((j : ℕ) → bit_and (x j) 255 ≡ x j) →
+    [ next x 0, next x 1, next x 2, next x 3, next x 4, next x 5, next x 6, next x 7 ]
+      ≡ [ x 1, x 2, x 3, x 0, x 5, x 6, x 7, x 4 ]
+unfolding byte
+nexts x f = simp (f, bit_and-zero, bit_or-zero, zero-bit_or)
+
+pub turn-one : (x : ℕ) →
+    bytes (bit_or (bit_and (x / 2 ^ 8) 0x00FFFFFF00FFFFFF) (bit_and (x * 2 ^ 24 % 2 ^ 64) 0xFF000000FF000000))
+      ≡ [ byte 1 x, byte 2 x, byte 3 x, byte 0 x, byte 5 x, byte 6 x, byte 7 x, byte 4 x ]
+turn-one x =
+    let h : (j : ℕ) → j < 8 → _ ≡ next (λ i. byte i x) j = λ j below.
+      or_of (and_of (byte-down 1 j x) refl) (and_of (byte-up 64 3 j x omega) refl) in
+      same8 (h 0 omega) (h 1 omega) (h 2 omega) (h 3 omega) (h 4 omega) (h 5 omega) (h 6 omega) (h 7 omega)
+      ∙ nexts (λ i. byte i x) (whole x)

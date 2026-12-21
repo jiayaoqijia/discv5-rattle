@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Needs a processor with AVX2. Rattle compiles every program for x86-64-v3, and nothing checks that when it runs.
+rattle_library(
+    name = "aes_gcm",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//crypto/aes_core",
+        "//crypto/aes_ctr",
+        "//crypto/aes_sixteen",
+        "//crypto/ghash",
+    ],
+)

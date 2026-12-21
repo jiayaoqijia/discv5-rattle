@@ -1,0 +1,46 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps, and why it ends.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.aes_core.specs use encrypt
+from Rattle.aes_ctr.crate.given use AES_ctr128_encrypt_planes-given, add-given, counters-given
+from Rattle.aes_ctr.crate.proofs.Blocks use Done, mixed
+from Rattle.aes_sixteen.specs use HoldsPlanes, block_of
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from native.List use length
+from std.List use List
+from std.Path use ◌≡◌
+
+abbrev pub AES_ctr128_encrypt_planes {𝓁} : AES_ctr128_encrypt_planes-given {𝓁, _}
+AES_ctr128_encrypt_planes = record {
+  loop-i = λ now.
+    (256 * now.i ≤ length now.args.text.old + 255)
+    × (length now.text.old ≡ length now.args.text.old)
+    × (now.counter ≡ (of_big_endian now.ivec.now + 16 * now.i) % 2 ^ 128)
+    × ((k : List ℕ) → HoldsPlanes k now.key.now.keys now.key.now.rounds →
+        Done (encrypt k) now.ivec.now (16 * now.i) now.args.text.old now.text.old);
+  loop-i-measure = λ now. length now.args.text + 255 - 256 * now.i;
+}
+
+abbrev pub counters {𝓁} : counters-given {𝓁, _}
+counters = record {
+  loop-j = λ now.
+    (now.j ≤ 16)
+    × (length now.out ≡ 256)
+    × ((q : ℕ) → q < now.j → block_of now.out q ≡ big_endian 16 ((now.first + q) % 2 ^ 128));
+  loop-j-measure = λ now. 16 - now.j;
+}
+
+abbrev pub add {𝓁} : add-given {𝓁, _}
+add = record {
+  loop-i = λ now.
+    (now.i ≤ now.len / 32) × (now.text.old ≡ mixed now.args.text.old now.stream.now (32 * now.i));
+  loop-i-measure = λ now. now.len / 32 - now.i;
+  loop-j = λ now. (now.j ≤ now.len) × (now.text.old ≡ mixed now.args.text.old now.stream.now now.j);
+  loop-j-measure = λ now. now.len - now.j;
+}

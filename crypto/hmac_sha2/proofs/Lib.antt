@@ -1,0 +1,218 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves. `Pads` has the lemmas that they cite.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Pads
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.hmac_sha2.crate.needs use
+    sha256_mac-with_pad-loop-i-init-goal,
+    sha256_mac-with_pad-loop-i-preserved-goal,
+    sha256_mac-with_pad-returns-goal,
+    sha256_mac-fill-returns-goal,
+    sha256_mac-start-returns-goal,
+    sha256_mac-HMAC_SHA256_Init-returns-goal,
+    sha256_mac-HMAC_SHA224_Init-returns-goal,
+    sha256_mac-HMAC_SHA256_Final-returns-goal,
+    sha256_mac-HMAC_SHA224_Final-returns-goal,
+    sha512_mac-with_pad-loop-i-init-goal,
+    sha512_mac-with_pad-loop-i-preserved-goal,
+    sha512_mac-with_pad-returns-goal,
+    sha512_mac-fill-returns-goal,
+    sha512_mac-start-returns-goal,
+    sha512_mac-HMAC_SHA512_Init-returns-goal,
+    sha512_mac-HMAC_SHA384_Init-returns-goal,
+    sha512_mac-HMAC_SHA512_Final-returns-goal,
+    sha512_mac-HMAC_SHA384_Final-returns-goal
+from Rattle.hmac_sha2.crate.proofs.Pads use key0-long, key0-short, pad-done, pad-next, pad-none
+from Rattle.hmac_sha2.specs use Took256, Took512, each_xor, filled
+from Rattle.hmac_sha2.specs.Fips use mac
+use Rattle.sha256.specs as sha256
+use Rattle.sha512.specs as sha512
+from native.List use drop-replicate, length, length-replicate, length-set, replicate, take
+from std.List use List, [], append-nil, append_assoc, ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- Blocks of 64 bytes
+
+pub sha256_mac-fill-returns {𝓁} : sha256_mac-fill-returns-goal {𝓁}
+sha256_mac-fill-returns known =
+    grind only (known.split_at_mut.ensures.writes_back, known.split_at_mut.ensures.rest, known.end-value.0,
+      known.end-value.1.0, known.copy_from_slice.ensures.value, known.len.ensures.value,
+      drop-replicate {A = ℕ} (length known.args.key.now) 64 0)
+
+pub sha256_mac-with_pad-loop-i-init {𝓁} : sha256_mac-with_pad-loop-i-init-goal {𝓁}
+sha256_mac-with_pad-loop-i-init known =
+    (omega, length-replicate 64 0, pad-none known.args.pad (replicate 64 0) known.args.k0.now)
+
+pub sha256_mac-with_pad-loop-i-preserved {𝓁} : sha256_mac-with_pad-loop-i-preserved-goal {𝓁}
+sha256_mac-with_pad-loop-i-preserved known =
+    (omega (known.loop-i-test.is, known.i.is),
+      length-set known.loop-i.out known.loop-i.i _ ∙ known.loop-i.invariant.1,
+      rw known.i.is (pad-next known.args.pad known.loop-i.out known.args.k0.now known.loop-i.i
+        known.element-k0.value (omega (known.loop-i-test.is, known.loop-i.invariant.1)) known.element-k0.is
+        known.loop-i.invariant.2))
+
+pub sha256_mac-with_pad-returns {𝓁} : sha256_mac-with_pad-returns-goal {𝓁}
+sha256_mac-with_pad-returns known =
+    pad-done known.args.pad known.loop-i.out known.args.k0.now known.loop-i.i
+      (omega (known.loop-i-test.is, known.loop-i.invariant.1)) (omega (known.loop-i-test.is, known.ranges.k0-length))
+      known.loop-i.invariant.2
+
+pub sha256_mac-start-returns {𝓁} : sha256_mac-start-returns-goal {𝓁}
+sha256_mac-start-returns known iv empty =
+    let k0 : List ℕ = filled 64 known.args.key.now in
+    let inner : Took256 iv (each_xor 54 k0) known.borrow-SHA256_Update.new =
+      subst (λ m. Took256 iv m known.borrow-SHA256_Update.new)
+        (known.with_pad.ensures.value ∙ ap (each_xor 54) known.fill-k0.ensures.value)
+        (known.SHA256_Update.ensures.value iv [] empty) in
+    let outer : Took256 iv (each_xor 92 k0) known.borrow-SHA256_Update-2.new =
+      subst (λ m. Took256 iv m known.borrow-SHA256_Update-2.new)
+        (known.with_pad-2.ensures.value ∙ ap (each_xor 92) known.fill-k0.ensures.value)
+        (known.SHA256_Update-2.ensures.value iv [] empty) in
+      record {
+        text_in = subst (λ m. Took256 iv m known.borrow-SHA256_Update.new) (sym (append-nil (each_xor 54 k0))) inner;
+        inner_start = inner;
+        outer_start = outer;
+      }
+
+pub sha256_mac-HMAC_SHA256_Init-returns {𝓁} : sha256_mac-HMAC_SHA256_Init-returns-goal {𝓁}
+sha256_mac-HMAC_SHA256_Init-returns known =
+    elim known.if-len-le64.branch [
+      | inl way ↦
+        rw (way.value-is, key0-short sha256.sha256 64 known.args.key.now
+              (omega (way.if-len-le64.is, known.len.ensures.value)))
+          (way.start.ensures.value sha256.iv256 known.SHA256_Init-empty.ensures.value)
+      | inr way ↦
+        rw (way.value-is, key0-long sha256.sha256 64 known.args.key.now
+              (omega (way.if-len-le64.is, known.len.ensures.value)), ← way.SHA256.ensures.value)
+          (way.start-else-len-le64.ensures.value sha256.iv256 known.SHA256_Init-empty.ensures.value)
+    ]
+
+pub sha256_mac-HMAC_SHA224_Init-returns {𝓁} : sha256_mac-HMAC_SHA224_Init-returns-goal {𝓁}
+sha256_mac-HMAC_SHA224_Init-returns known =
+    elim known.if-len-le64.branch [
+      | inl way ↦
+        rw (way.value-is, key0-short sha256.sha224 64 known.args.key.now
+              (omega (way.if-len-le64.is, known.len.ensures.value)))
+          (way.start.ensures.value sha256.iv224 known.SHA224_Init-empty.ensures.value)
+      | inr way ↦
+        rw (way.value-is, key0-long sha256.sha224 64 known.args.key.now
+              (omega (way.if-len-le64.is, known.len.ensures.value)), ← way.SHA224.ensures.value)
+          (way.start-else-len-le64.ensures.value sha256.iv224 known.SHA224_Init-empty.ensures.value)
+    ]
+
+pub sha256_mac-HMAC_SHA256_Final-returns {𝓁} : sha256_mac-HMAC_SHA256_Final-returns-goal {𝓁}
+unfolding mac
+sha256_mac-HMAC_SHA256_Final-returns known k0 text keyed =
+    known.SHA256_Final.ensures.value sha256.iv256 _ (known.SHA256_Update.ensures.value sha256.iv256 _ keyed.outer_start)
+    ∙ ap (λ inner. sha256.digest sha256.iv256 (each_xor 92 k0 ++ inner))
+        (known.SHA256_Final-inner.ensures.value sha256.iv256 _ keyed.text_in)
+
+pub sha256_mac-HMAC_SHA224_Final-returns {𝓁} : sha256_mac-HMAC_SHA224_Final-returns-goal {𝓁}
+unfolding mac
+sha256_mac-HMAC_SHA224_Final-returns known k0 text keyed =
+    known.copy_from_slice.ensures.value
+    ∙ known.split_at-2.ensures.front
+    ∙ ap (take 28)
+        (known.SHA256_Final-whole.ensures.value sha256.iv224 _
+            (known.SHA256_Update.ensures.value sha256.iv224 _ keyed.outer_start)
+        ∙ ap (λ inner. sha256.digest sha256.iv224 (each_xor 92 k0 ++ inner))
+            (known.split_at.ensures.front
+            ∙ ap (take 28) (known.SHA256_Final-inner.ensures.value sha256.iv224 _ keyed.text_in)))
+
+-- ---- Blocks of 128 bytes
+
+pub sha512_mac-fill-returns {𝓁} : sha512_mac-fill-returns-goal {𝓁}
+sha512_mac-fill-returns known =
+    grind only (known.split_at_mut.ensures.writes_back, known.split_at_mut.ensures.rest, known.end-value.0,
+      known.end-value.1.0, known.copy_from_slice.ensures.value, known.len.ensures.value,
+      drop-replicate {A = ℕ} (length known.args.key.now) 128 0)
+
+pub sha512_mac-with_pad-loop-i-init {𝓁} : sha512_mac-with_pad-loop-i-init-goal {𝓁}
+sha512_mac-with_pad-loop-i-init known =
+    (omega, length-replicate 128 0, pad-none known.args.pad (replicate 128 0) known.args.k0.now)
+
+pub sha512_mac-with_pad-loop-i-preserved {𝓁} : sha512_mac-with_pad-loop-i-preserved-goal {𝓁}
+sha512_mac-with_pad-loop-i-preserved known =
+    (omega (known.loop-i-test.is, known.i.is),
+      length-set known.loop-i.out known.loop-i.i _ ∙ known.loop-i.invariant.1,
+      rw known.i.is (pad-next known.args.pad known.loop-i.out known.args.k0.now known.loop-i.i
+        known.element-k0.value (omega (known.loop-i-test.is, known.loop-i.invariant.1)) known.element-k0.is
+        known.loop-i.invariant.2))
+
+pub sha512_mac-with_pad-returns {𝓁} : sha512_mac-with_pad-returns-goal {𝓁}
+sha512_mac-with_pad-returns known =
+    pad-done known.args.pad known.loop-i.out known.args.k0.now known.loop-i.i
+      (omega (known.loop-i-test.is, known.loop-i.invariant.1)) (omega (known.loop-i-test.is, known.ranges.k0-length))
+      known.loop-i.invariant.2
+
+pub sha512_mac-start-returns {𝓁} : sha512_mac-start-returns-goal {𝓁}
+sha512_mac-start-returns known iv empty =
+    let k0 : List ℕ = filled 128 known.args.key.now in
+    let inner : Took512 iv (each_xor 54 k0) known.borrow-SHA512_Update.new =
+      subst (λ m. Took512 iv m known.borrow-SHA512_Update.new)
+        (known.with_pad.ensures.value ∙ ap (each_xor 54) known.fill-k0.ensures.value)
+        (known.SHA512_Update.ensures.value iv [] empty) in
+    let outer : Took512 iv (each_xor 92 k0) known.borrow-SHA512_Update-2.new =
+      subst (λ m. Took512 iv m known.borrow-SHA512_Update-2.new)
+        (known.with_pad-2.ensures.value ∙ ap (each_xor 92) known.fill-k0.ensures.value)
+        (known.SHA512_Update-2.ensures.value iv [] empty) in
+      record {
+        text_in = subst (λ m. Took512 iv m known.borrow-SHA512_Update.new) (sym (append-nil (each_xor 54 k0))) inner;
+        inner_start = inner;
+        outer_start = outer;
+      }
+
+pub sha512_mac-HMAC_SHA512_Init-returns {𝓁} : sha512_mac-HMAC_SHA512_Init-returns-goal {𝓁}
+sha512_mac-HMAC_SHA512_Init-returns known =
+    elim known.if-len-le128.branch [
+      | inl way ↦
+        rw (way.value-is, key0-short sha512.sha512 128 known.args.key.now
+              (omega (way.if-len-le128.is, known.len.ensures.value)))
+          (way.start.ensures.value sha512.iv512 known.SHA512_Init-empty.ensures.value)
+      | inr way ↦
+        rw (way.value-is, key0-long sha512.sha512 128 known.args.key.now
+              (omega (way.if-len-le128.is, known.len.ensures.value)), ← way.SHA512.ensures.value)
+          (way.start-else-len-le128.ensures.value sha512.iv512 known.SHA512_Init-empty.ensures.value)
+    ]
+
+pub sha512_mac-HMAC_SHA384_Init-returns {𝓁} : sha512_mac-HMAC_SHA384_Init-returns-goal {𝓁}
+sha512_mac-HMAC_SHA384_Init-returns known =
+    elim known.if-len-le128.branch [
+      | inl way ↦
+        rw (way.value-is, key0-short sha512.sha384 128 known.args.key.now
+              (omega (way.if-len-le128.is, known.len.ensures.value)))
+          (way.start.ensures.value sha512.iv384 known.SHA384_Init-empty.ensures.value)
+      | inr way ↦
+        rw (way.value-is, key0-long sha512.sha384 128 known.args.key.now
+              (omega (way.if-len-le128.is, known.len.ensures.value)), ← way.SHA384.ensures.value)
+          (way.start-else-len-le128.ensures.value sha512.iv384 known.SHA384_Init-empty.ensures.value)
+    ]
+
+pub sha512_mac-HMAC_SHA512_Final-returns {𝓁} : sha512_mac-HMAC_SHA512_Final-returns-goal {𝓁}
+unfolding mac
+sha512_mac-HMAC_SHA512_Final-returns known k0 text keyed =
+    known.SHA512_Final.ensures.value sha512.iv512 _ (known.SHA512_Update.ensures.value sha512.iv512 _ keyed.outer_start)
+    ∙ ap (λ inner. sha512.digest sha512.iv512 (each_xor 92 k0 ++ inner))
+        (known.SHA512_Final-inner.ensures.value sha512.iv512 _ keyed.text_in)
+
+pub sha512_mac-HMAC_SHA384_Final-returns {𝓁} : sha512_mac-HMAC_SHA384_Final-returns-goal {𝓁}
+unfolding mac
+sha512_mac-HMAC_SHA384_Final-returns known k0 text keyed =
+    known.copy_from_slice.ensures.value
+    ∙ known.split_at-2.ensures.front
+    ∙ ap (take 48)
+        (known.SHA512_Final-whole.ensures.value sha512.iv384 _
+            (known.SHA512_Update.ensures.value sha512.iv384 _ keyed.outer_start)
+        ∙ ap (λ inner. sha512.digest sha512.iv384 (each_xor 92 k0 ++ inner))
+            (known.split_at.ensures.front
+            ∙ ap (take 48) (known.SHA512_Final-inner.ensures.value sha512.iv384 _ keyed.text_in)))

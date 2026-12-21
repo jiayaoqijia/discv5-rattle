@@ -1,0 +1,42 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Several steps of the standard's hash are a sum of products, each with its own power of H.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ◌*◌, ◌<◌, ◌^◌, ℕ
+from Rattle.core.specs.Numbers.Bits use of_big_endian
+from Rattle.ghash.crate.proofs.Field use times-left, times-power, zero-times
+from Rattle.ghash.specs.Internal use power
+from Rattle.ghash.specs.Nist use chain, times
+from native.Bits use bit_xor-zero, bit_xor_assoc, zero-bit_xor
+from native.List use drop, drop-drop, take
+from std.List use List
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+abbrev pub block_at : List ℕ → ℕ → ℕ
+block_at x i = of_big_endian (take 16 (drop (16 * i) x))
+
+-- n blocks from block i on: the last one gets H, the one before gets its square, and so on.
+unfoldable pub weighted : (H : ℕ) (x : List ℕ) (i n : ℕ) → ℕ
+weighted H x i zero = 0
+weighted H x i (suc n) = bit_xor (times (block_at x i) (power H n)) (weighted H x (suc i) n)
+
+pub chain-weighted : (H Y : ℕ) (x : List ℕ) (i n : ℕ) → H < 2 ^ 128 →
+    chain H Y (suc n) (drop (16 * i) x) ≡ bit_xor (times Y (power H n)) (weighted H x i (suc n))
+unfolding chain weighted power
+chain-weighted H Y x i zero small =
+    times-left Y (block_at x i) H ∙ ap (bit_xor (times Y H)) (sym (bit_xor-zero (times (block_at x i) H)))
+chain-weighted H Y x i (suc n) small =
+    let B : ℕ = block_at x i in
+    let P : ℕ = power H (suc n) in
+      ap (chain H (times (bit_xor Y B) H) (suc n)) (drop-drop 16 (16 * i) x ∙ ap (λ m. drop m x) omega)
+      ∙ chain-weighted H (times (bit_xor Y B) H) x (suc i) n small
+      ∙ ap (λ t. bit_xor t (weighted H x (suc i) (suc n)))
+          (times-power (bit_xor Y B) H n small ∙ times-left Y B P)
+      ∙ bit_xor_assoc (times Y P) (times B P) (weighted H x (suc i) (suc n))
+
+pub eight-blocks : (H : ℕ) (x : List ℕ) → H < 2 ^ 128 → chain H 0 8 x ≡ weighted H x 0 8
+eight-blocks H x small =
+    chain-weighted H 0 x 0 7 small
+    ∙ ap (λ t. bit_xor t (weighted H x 0 8)) (zero-times (power H 7))
+    ∙ zero-bit_xor (weighted H x 0 8)

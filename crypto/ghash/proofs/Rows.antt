@@ -1,0 +1,407 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Eight products at once: the rows of all of them are added first, and then moved to their places together.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌, ℕ
+from Rattle.core.specs.Numbers.Bits use little_endian, of_big_endian
+from Rattle.core.specs.Numbers.Simd use HasBytes
+from Rattle.ghash.crate.proofs.Checks use all_below, each_below
+from Rattle.ghash.crate.proofs.Eight use block_at, eight-blocks, weighted
+from Rattle.ghash.crate.proofs.Field use V-down, V-xor, power-small, sums, times-left, zero-times
+from Rattle.ghash.crate.proofs.Horner use
+    block-of-bytes, byte-xor, horner, horner-same, horner-xor, product
+from Rattle.ghash.crate.proofs.Tables use Product, byte-zero, each16, halves
+from Rattle.ghash.specs.Internal use byte, half_byte, lane, number, power, sixteen
+from Rattle.ghash.specs.Nist use V, chain, next, times
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_xor-lt-two-pow, bit_xor-mul-two-pow, mul-two-pow-bit_or,
+    mul-two-pow-bit_xor, mul-two-pow-lt-two-pow, zero-bit_xor
+from native.List use
+    drop, get_elem?, get_or, get_or-drop, get_or-eq_default, get_or-map_of_lt, get_or-take, length, length-drop,
+    length-replicate, length-take, replicate, take
+from native.Nat use mod-eq_of_lt
+from std.Bool use true
+from std.List use List, [], map, zip_with, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Byte r of the products of every byte of block i with the power of H for this block
+
+abbrev pub block_row : List ℕ → (H i r : ℕ) → ℕ
+block_row x H i r = of_big_endian (sixteen (λ q. byte (times (get_or x (16 * i + q) 0 * 2 ^ 120) (power H (7 - i))) r))
+
+abbrev pub pair_row : List ℕ → (H g r : ℕ) → ℕ
+pair_row x H g r = bit_xor (block_row x H (2 * g) r) (block_row x H (2 * g + 1) r)
+
+abbrev pub all_rows : List ℕ → (H r : ℕ) → ℕ
+all_rows x H r = bit_xor (bit_xor (bit_xor (pair_row x H 0 r) (pair_row x H 1 r)) (pair_row x H 2 r)) (pair_row x H 3 r)
+
+-- ---- Lanes
+
+abbrev pub lanes : ℕ → (ℕ → ℕ) → List ℕ
+lanes zero f = []
+lanes (suc n) f = f 0 ∷ lanes n (λ i. f (suc i))
+
+pub spell : (n : ℕ) (x : List ℕ) → length x ≡ n → x ≡ lanes n (λ i. get_or x i 0)
+spell zero [] is = refl
+spell zero (y ∷ x) is = absurd (omega is)
+spell (suc n) [] is = absurd (omega is)
+spell (suc n) (y ∷ x) is = ap (λ rest. y ∷ rest) (spell n x (omega is))
+
+-- Lane p of half h
+pub in-half : (l : List ℕ) (h p : ℕ) → p < 16 → get_or (take 16 (drop (16 * h) l)) p 0 ≡ get_or l (16 * h + p) 0
+in-half l h p below = get_or-take 16 (drop (16 * h) l) p 0 below ∙ get_or-drop (16 * h) l p 0
+
+pub lane_of_zip : (f : ℕ → ℕ → ℕ) → f 0 0 ≡ 0 → (xs ys : List ℕ) (k : ℕ) → length xs ≡ length ys →
+    get_or (zip_with f xs ys) k 0 ≡ f (get_or xs k 0) (get_or ys k 0)
+unfolding zip_with
+lane_of_zip f nothing [] [] k same = sym nothing
+lane_of_zip f nothing [] (y ∷ ys) k same = absurd (omega same)
+lane_of_zip f nothing (x ∷ xs) [] k same = absurd (omega same)
+lane_of_zip f nothing (x ∷ xs) (y ∷ ys) zero same = refl
+lane_of_zip f nothing (x ∷ xs) (y ∷ ys) (suc k) same = lane_of_zip f nothing xs ys k (omega same)
+
+pub lane_of_all : (count x k : ℕ) → k < count → get_or (replicate count x) k 0 ≡ x
+unfolding replicate
+lane_of_all zero x k below = absurd (omega below)
+lane_of_all (suc count) x zero below = refl
+lane_of_all (suc count) x (suc k) below = lane_of_all count x k (omega below)
+
+pub looked : (table at result : List ℕ) (h p : ℕ) → length at ≡ 32 → h < 2 → p < 16 →
+    take 16 (drop (16 * h) result)
+      ≡ map (λ i. get_or (take 16 (drop (16 * h) table)) i 0) (take 16 (drop (16 * h) at)) →
+    get_or at (16 * h + p) 0 < 16 →
+    get_or result (16 * h + p) 0 ≡ get_or table (16 * h + get_or at (16 * h + p) 0) 0
+looked table at result h p size low below is inside =
+    let own : List ℕ = take 16 (drop (16 * h) at) in
+    let long : p < length own = omega (length-take 16 (drop (16 * h) at), length-drop (16 * h) at, size, low, below) in
+      sym (in-half result h p below)
+      ∙ ap (λ l. get_or l p 0) is
+      ∙ get_or-map_of_lt own 0 0 p (λ i. get_or (take 16 (drop (16 * h) table)) i 0) long
+      ∙ ap (λ i. get_or (take 16 (drop (16 * h) table)) i 0) (in-half at h p below)
+      ∙ in-half table h (get_or at (16 * h + p) 0) inside
+
+-- ---- A vector as two numbers
+
+-- The sum of two vectors
+pub number-xor : (a b c : List ℕ) (h : ℕ) → length a ≡ 32 → length b ≡ 32 →
+    ((p : ℕ) → get_or a p 0 < 256) → ((p : ℕ) → get_or b p 0 < 256) → c ≡ zip_with bit_xor a b →
+    number c h ≡ bit_xor (number a h) (number b h)
+number-xor a b c h in_a in_b small_a small_b is =
+    let f : ℕ → ℕ = λ q. get_or a (lane h q) 0 in
+    let g : ℕ → ℕ = λ q. get_or b (lane h q) 0 in
+      ap (λ l. number l h) is
+      ∙ same16 _ (λ q. bit_xor (f q) (g q))
+          (λ q. lane_of_zip bit_xor refl a b (lane h q) (in_a ∙ sym in_b))
+      ∙ sym (block-of-bytes (λ q. bit_xor (f q) (g q))
+          (λ q. bit_xor-lt-two-pow 8 (f q) (g q) (small_a (lane h q)) (small_b (lane h q))))
+      ∙ horner-same (λ q. bit_xor (f q) (g q) * 2 ^ 120) (λ q. bit_xor (f q * 2 ^ 120) (g q * 2 ^ 120)) 16
+          (λ q below. bit_xor-mul-two-pow 120 (f q) (g q))
+      ∙ horner-xor (λ q. f q * 2 ^ 120) (λ q. g q * 2 ^ 120) 16
+      ∙ ap₂ bit_xor (block-of-bytes f (λ q. small_a (lane h q))) (block-of-bytes g (λ q. small_b (lane h q)))
+  where
+    same16 : (f g : ℕ → ℕ) → ((q : ℕ) → f q ≡ g q) → of_big_endian (sixteen f) ≡ of_big_endian (sixteen g)
+    same16 f g is j =
+        of_big_endian
+          [ is 0 j, is 1 j, is 2 j, is 3 j, is 4 j, is 5 j, is 6 j, is 7 j, is 8 j, is 9 j, is 10 j, is 11 j, is 12 j,
+            is 13 j, is 14 j, is 15 j ]
+
+eight-bytes : (x0 x1 x2 x3 x4 x5 x6 x7 w : ℕ) → w < 2 ^ 64 →
+    [ x0, x1, x2, x3, x4, x5, x6, x7 ] ≡ little_endian 8 w →
+    x0 + 2 ^ 8 * x1 + 2 ^ 16 * x2 + 2 ^ 24 * x3 + 2 ^ 32 * x4 + 2 ^ 40 * x5 + 2 ^ 48 * x6 + 2 ^ 56 * x7 ≡ w
+eight-bytes x0 x1 x2 x3 x4 x5 x6 x7 w small is =
+    let at : List ℕ → ℕ → ℕ = λ l i. get_or l i 0 in
+      (λ j.
+        at (is j) 0 + 2 ^ 8 * at (is j) 1 + 2 ^ 16 * at (is j) 2 + 2 ^ 24 * at (is j) 3 + 2 ^ 32 * at (is j) 4
+        + 2 ^ 40 * at (is j) 5 + 2 ^ 48 * at (is j) 6 + 2 ^ 56 * at (is j) 7)
+      ∙ omega small
+
+-- A word of the vector, from its 8 bytes
+word-is : (v w : List ℕ) (i : ℕ) → length v ≡ 32 → HasBytes 8 4 w v → i < 4 → get_or w i 0 < 2 ^ 64 →
+    (let x : ℕ → ℕ = λ j. get_or v (8 * i + j) 0 in
+      x 0 + 2 ^ 8 * x 1 + 2 ^ 16 * x 2 + 2 ^ 24 * x 3 + 2 ^ 32 * x 4 + 2 ^ 40 * x 5 + 2 ^ 48 * x 6 + 2 ^ 56 * x 7)
+      ≡ get_or w i 0
+word-is v w i size has below small =
+    eight-bytes _ _ _ _ _ _ _ _ (get_or w i 0) small
+      (sym
+        (spell 8 (take 8 (drop (8 * i) v)) (omega (length-take 8 (drop (8 * i) v), length-drop (8 * i) v, size, below))
+        ∙ (λ j.
+          [ at 0 omega j, at 1 omega j, at 2 omega j, at 3 omega j, at 4 omega j, at 5 omega j, at 6 omega j,
+            at 7 omega j ]))
+      ∙ has i below)
+  where
+    at : (j : ℕ) → j < 8 → get_or (take 8 (drop (8 * i) v)) j 0 ≡ get_or v (8 * i + j) 0
+    at j inside = get_or-take 8 (drop (8 * i) v) j 0 inside ∙ get_or-drop (8 * i) v j 0
+
+pub folded-is : (v w : List ℕ) → length v ≡ 32 → HasBytes 8 4 w v → ((i : ℕ) → i < 4 → get_or w i 0 < 2 ^ 64) →
+    bit_or (bit_xor (get_or w 1 0) (get_or w 3 0) * 2 ^ 64 % 2 ^ 128) (bit_xor (get_or w 0 0) (get_or w 2 0))
+      ≡ bit_xor (number v 0) (number v 1)
+folded-is v w size has small =
+    let a : ℕ = get_or w 0 0 in
+    let b : ℕ = get_or w 1 0 in
+    let c : ℕ = get_or w 2 0 in
+    let d : ℕ = get_or w 3 0 in
+    let high : bit_xor b d < 2 ^ 64 = bit_xor-lt-two-pow 64 b d (small 1 omega) (small 3 omega) in
+    let low : bit_xor a c < 2 ^ 64 = bit_xor-lt-two-pow 64 a c (small 0 omega) (small 2 omega) in
+    let first : number v 0 ≡ bit_xor (b * 2 ^ 64) a =
+      omega (word-is v w 0 size has omega (small 0 omega), word-is v w 1 size has omega (small 1 omega))
+      ∙ sym (mul-two-pow-bit_xor 64 b a (small 0 omega)) in
+    let second : number v 1 ≡ bit_xor (d * 2 ^ 64) c =
+      omega (word-is v w 2 size has omega (small 2 omega), word-is v w 3 size has omega (small 3 omega))
+      ∙ sym (mul-two-pow-bit_xor 64 d c (small 2 omega)) in
+      ap (λ t. bit_or t (bit_xor a c)) {y = bit_xor b d * 2 ^ 64} (omega high)
+      ∙ mul-two-pow-bit_or 64 (bit_xor b d) (bit_xor a c) low
+      ∙ sym (mul-two-pow-bit_xor 64 (bit_xor b d) (bit_xor a c) low)
+      ∙ ap (λ t. bit_xor t (bit_xor a c)) (bit_xor-mul-two-pow 64 b d)
+      ∙ four (b * 2 ^ 64) (d * 2 ^ 64) a c
+      ∙ sym (ap₂ bit_xor first second)
+  where
+    four : (p q r s : ℕ) → bit_xor (bit_xor p q) (bit_xor r s) ≡ bit_xor (bit_xor p r) (bit_xor q s)
+    four p q r s = simp sums
+
+-- ---- Two blocks in a vector, turned around
+
+unfoldable pub turned : List ℕ
+turned =
+    [ 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17,
+      16 ]
+
+pub turned-is : (x : List ℕ) (g h q : ℕ) → length x ≡ 128 → g < 4 → h < 2 → q < 16 →
+    (let y : List ℕ = take 32 (drop (32 * g) x) in get_or (map (λ i. get_or (y ++ y) i 0) turned) (lane h q) 0)
+      ≡ get_or x (16 * (2 * g + h) + q) 0
+unfolding turned
+turned-is x g h q size below low inside =
+    let y : List ℕ = take 32 (drop (32 * g) x) in
+    let long : length y ≡ 32 = omega (length-take 32 (drop (32 * g) x), length-drop (32 * g) x, size, below) in
+      subst (λ y. get_or (map (λ i. get_or (y ++ y) i 0) turned) (lane h q) 0 ≡ get_or y (16 * h + q) 0)
+        (sym (spell 32 y long))
+        (halves
+          (λ h. (q : ℕ) → q < 16 →
+            let z : List ℕ = lanes 32 (λ i. get_or y i 0) in
+              get_or (map (λ i. get_or (z ++ z) i 0) turned) (lane h q) 0 ≡ get_or z (16 * h + q) 0)
+          (each16 _ refl refl refl refl refl refl refl refl refl refl refl refl refl refl refl refl)
+          (each16 _ refl refl refl refl refl refl refl refl refl refl refl refl refl refl refl refl) h low q inside)
+      ∙ get_or-take 32 (drop (32 * g) x) (16 * h + q) 0 omega
+      ∙ get_or-drop (32 * g) x (16 * h + q) 0
+      ∙ ap (λ i. get_or x i 0) omega
+
+-- ---- x^8 times a block
+
+eight-steps : all_below 256 (λ b. V b 8)
+    (λ b. bit_xor (bit_xor (bit_xor (b * 2 ^ 8) (b * 2 ^ 7)) (b * 2 ^ 6)) (b * 2 ^ 1) * 2 ^ 112 % 2 ^ 128) ≡ true
+unfolding V next all_below
+eight-steps = refl
+
+pub shifted : (b z k : ℕ) → b ≡ z → b < 256 → k ≤ 8 → b * 2 ^ k % 2 ^ 64 ≡ z * 2 ^ k
+shifted b z k is small most =
+    mod-eq_of_lt (mul-two-pow-lt-two-pow 8 k 64 b small (omega most)) ∙ ap (λ b. b * 2 ^ k) is
+
+pub x8-is : (z c : ℕ) →
+    (let b : ℕ = z % 256 in c ≡ bit_xor (bit_xor (bit_xor (b * 2 ^ 8) (b * 2 ^ 7)) (b * 2 ^ 6)) (b * 2 ^ 1)) →
+    bit_xor (z / 2 ^ 8) (c * 2 ^ 112 % 2 ^ 128) ≡ V z 8
+x8-is z c is =
+    let b : ℕ = z % 256 in
+    let split : z ≡ bit_xor (z / 2 ^ 8 * 2 ^ 8) b =
+      omega ∙ sym (mul-two-pow-bit_xor 8 (z / 2 ^ 8) b omega) in
+      ap₂ bit_xor (sym (V-down (z / 2 ^ 8) 8))
+        (ap (λ c. c * 2 ^ 112 % 2 ^ 128) is
+        ∙ sym
+            (each_below 256 (λ b. V b 8)
+              (λ b. bit_xor (bit_xor (bit_xor (b * 2 ^ 8) (b * 2 ^ 7)) (b * 2 ^ 6)) (b * 2 ^ 1) * 2 ^ 112 % 2 ^ 128)
+              eight-steps b omega))
+      ∙ sym (V-xor (z / 2 ^ 8 * 2 ^ 8) b 8)
+      ∙ ap (λ z. V z 8) (sym split)
+
+-- ---- The loop
+
+pub one-row : (S : ℕ → ℕ) (r r' z : ℕ) → r ≡ suc r' → r ≤ 16 → z ≡ horner (λ i. S (r + i)) (16 - r) →
+    bit_xor (V z 8) (S r') ≡ horner (λ i. S (r' + i)) (16 - r')
+unfolding horner
+one-row S r r' z is most before =
+    ap₂ (λ h s. bit_xor (V h 8) s)
+      (before
+      ∙ horner-same (λ i. S (r + i)) (λ i. S (r' + suc i)) (16 - r) (λ i below. ap S (omega is)))
+      (ap S {y = r' + 0} omega)
+    ∙ ap (horner (λ i. S (r' + i))) {x = suc (16 - r)} (omega (is, most))
+
+-- ---- All rows
+
+abbrev pub Small : List ℕ → Type 0
+Small x = (i : ℕ) → get_or x i 0 < 256
+
+block-spelled : (x : List ℕ) (i : ℕ) → length x ≡ 128 → i < 8 →
+    take 16 (drop (16 * i) x) ≡ sixteen (λ q. get_or x (16 * i + q) 0)
+block-spelled x i size below =
+    spell 16 (take 16 (drop (16 * i) x)) (omega (length-take 16 (drop (16 * i) x), length-drop (16 * i) x, size, below))
+    ∙ (λ j.
+      [ in-half x i 0 omega j, in-half x i 1 omega j, in-half x i 2 omega j, in-half x i 3 omega j,
+        in-half x i 4 omega j, in-half x i 5 omega j, in-half x i 6 omega j, in-half x i 7 omega j,
+        in-half x i 8 omega j, in-half x i 9 omega j, in-half x i 10 omega j, in-half x i 11 omega j,
+        in-half x i 12 omega j, in-half x i 13 omega j, in-half x i 14 omega j, in-half x i 15 omega j ])
+
+-- The rows of one block make its product.
+rows-of-block : (x : List ℕ) (H i : ℕ) → length x ≡ 128 → Small x → H < 2 ^ 128 → i < 8 →
+    horner (λ r. block_row x H i r) 16 ≡ times (block_at x i) (power H (7 - i))
+rows-of-block x H i size small small_H below =
+    product (λ q. get_or x (16 * i + q) 0) (power H (7 - i)) (λ q. small (16 * i + q)) (power-small H (7 - i) small_H)
+    ∙ ap (λ l. times (of_big_endian l) (power H (7 - i))) (sym (block-spelled x i size below))
+
+rows-of-pair : (x : List ℕ) (H g : ℕ) → length x ≡ 128 → Small x → H < 2 ^ 128 → g < 4 →
+    horner (λ r. pair_row x H g r) 16
+      ≡ bit_xor (times (block_at x (2 * g)) (power H (7 - 2 * g)))
+          (times (block_at x (2 * g + 1)) (power H (7 - (2 * g + 1))))
+rows-of-pair x H g size small small_H below =
+    horner-xor (λ r. block_row x H (2 * g) r) (λ r. block_row x H (2 * g + 1) r) 16
+    ∙ ap₂ bit_xor (rows-of-block x H (2 * g) size small small_H (omega below))
+        (rows-of-block x H (2 * g + 1) size small small_H (omega below))
+
+pub all-done : (x : List ℕ) (H : ℕ) → length x ≡ 128 → Small x → H < 2 ^ 128 →
+    horner (λ r. all_rows x H r) 16 ≡ chain H 0 8 x
+unfolding weighted
+all-done x H size small small_H =
+    let pair : ℕ → ℕ → ℕ = λ g r. pair_row x H g r in
+    let B : ℕ → ℕ = λ i. times (block_at x i) (power H (7 - i)) in
+      horner-xor (λ r. bit_xor (bit_xor (pair 0 r) (pair 1 r)) (pair 2 r)) (pair 3) 16
+      ∙ ap₂ bit_xor
+          (horner-xor (λ r. bit_xor (pair 0 r) (pair 1 r)) (pair 2) 16
+          ∙ ap₂ bit_xor
+              (horner-xor (pair 0) (pair 1) 16
+              ∙ ap₂ bit_xor (rows-of-pair x H 0 size small small_H omega) (rows-of-pair x H 1 size small small_H omega))
+              (rows-of-pair x H 2 size small small_H omega))
+          (rows-of-pair x H 3 size small small_H omega)
+      ∙ order (B 0) (B 1) (B 2) (B 3) (B 4) (B 5) (B 6) (B 7)
+      ∙ sym (eight-blocks H x small_H)
+  where
+    order : (a b c d e f g h : ℕ) →
+        bit_xor (bit_xor (bit_xor (bit_xor a b) (bit_xor c d)) (bit_xor e f)) (bit_xor g h)
+          ≡ bit_xor a (bit_xor b (bit_xor c (bit_xor d (bit_xor e (bit_xor f (bit_xor g (bit_xor h 0)))))))
+    order a b c d e f g h = simp sums
+
+-- Blocks of zeros add nothing.
+zero-row : (x : List ℕ) (H i r : ℕ) → ((q : ℕ) → q < 16 → get_or x (16 * i + q) 0 ≡ 0) → block_row x H i r ≡ 0
+zero-row x H i r zeros =
+    let none : (q : ℕ) → q < 16 → byte (times (get_or x (16 * i + q) 0 * 2 ^ 120) (power H (7 - i))) r ≡ 0 =
+      λ q below.
+        ap (λ b. byte (times (b * 2 ^ 120) (power H (7 - i))) r) (zeros q below)
+        ∙ ap (λ t. byte t r) (zero-times (power H (7 - i)))
+        ∙ byte-zero r in
+      (λ j.
+        of_big_endian
+          [ none 0 omega j, none 1 omega j, none 2 omega j, none 3 omega j, none 4 omega j, none 5 omega j,
+            none 6 omega j, none 7 omega j, none 8 omega j, none 9 omega j, none 10 omega j, none 11 omega j,
+            none 12 omega j, none 13 omega j, none 14 omega j, none 15 omega j ])
+
+pub only-last : (x : List ℕ) (H r : ℕ) → ((i : ℕ) → i < 96 → get_or x i 0 ≡ 0) → pair_row x H 3 r ≡ all_rows x H r
+only-last x H r zeros =
+    let none : (g : ℕ) → g < 3 → pair_row x H g r ≡ 0 =
+      λ g below.
+        ap₂ bit_xor (zero-row x H (2 * g) r (λ q inside. zeros (16 * (2 * g) + q) omega))
+          (zero-row x H (2 * g + 1) r (λ q inside. zeros (16 * (2 * g + 1) + q) omega)) in
+      sym
+        ((λ j. bit_xor (bit_xor (bit_xor (none 0 omega j) (none 1 omega j)) (none 2 omega j)) (pair_row x H 3 r))
+        ∙ zero-bit_xor (pair_row x H 3 r))
+
+-- ---- What the code adds in one round
+
+-- Half h of the products that were looked up
+pub row-of : (x v row : List ℕ) (H g h r : ℕ) → h < 2 →
+    ((h q : ℕ) → h < 2 → q < 16 → get_or v (lane h q) 0 ≡ get_or x (16 * (2 * g + h) + q) 0) →
+    ((h q : ℕ) → h < 2 → q < 16 →
+      get_or row (lane h q) 0 ≡ byte (times (get_or v (lane h q) 0 * 2 ^ 120) (power H (7 - (2 * g + h)))) r) →
+    number row h ≡ block_row x H (2 * g + h) r
+row-of x v row H g h r low loads looks =
+    let is : (q : ℕ) → q < 16 →
+        get_or row (lane h q) 0
+          ≡ byte (times (get_or x (16 * (2 * g + h) + q) 0 * 2 ^ 120) (power H (7 - (2 * g + h)))) r =
+      λ q below. looks h q low below
+        ∙ ap (λ b. byte (times (b * 2 ^ 120) (power H (7 - (2 * g + h)))) r) (loads h q low below) in
+      (λ j.
+        of_big_endian
+          [ is 0 omega j, is 1 omega j, is 2 omega j, is 3 omega j, is 4 omega j, is 5 omega j, is 6 omega j,
+            is 7 omega j, is 8 omega j, is 9 omega j, is 10 omega j, is 11 omega j, is 12 omega j, is 13 omega j,
+            is 14 omega j, is 15 omega j ])
+
+pub pair-of : (x v row : List ℕ) (H g r : ℕ) →
+    ((h q : ℕ) → h < 2 → q < 16 → get_or v (lane h q) 0 ≡ get_or x (16 * (2 * g + h) + q) 0) →
+    ((h q : ℕ) → h < 2 → q < 16 →
+      get_or row (lane h q) 0 ≡ byte (times (get_or v (lane h q) 0 * 2 ^ 120) (power H (7 - (2 * g + h)))) r) →
+    bit_xor (number row 0) (number row 1) ≡ pair_row x H g r
+pair-of x v row H g r loads looks =
+    ap₂ bit_xor (row-of x v row H g 0 r omega loads looks ∙ ap (λ i. block_row x H i r) omega)
+      (row-of x v row H g 1 r omega loads looks)
+
+pub sum-of-two : (a b c : List ℕ) → length a ≡ 32 → length b ≡ 32 → Small a → Small b → c ≡ zip_with bit_xor a b →
+    bit_xor (number c 0) (number c 1)
+      ≡ bit_xor (bit_xor (number a 0) (number a 1)) (bit_xor (number b 0) (number b 1))
+sum-of-two a b c in_a in_b small_a small_b is =
+    ap₂ bit_xor (number-xor a b c 0 in_a in_b small_a small_b is) (number-xor a b c 1 in_a in_b small_a small_b is)
+    ∙ order (number a 0) (number b 0) (number a 1) (number b 1)
+  where
+    order : (p q r s : ℕ) → bit_xor (bit_xor p q) (bit_xor r s) ≡ bit_xor (bit_xor p r) (bit_xor q s)
+    order p q r s = simp sums
+
+-- ---- The ranges
+
+pub small-lanes : (l : List ℕ) (n : ℕ) → length l ≡ n → ((i : ℕ) → i < n → get_or l i 0 < 256) → Small l
+small-lanes l n size each i =
+    let where_is : (i < n) ⊎ (n ≤ i) = omega in
+      elim where_is [
+      | inl inside ↦ each i inside
+      | inr past ↦ omega (get_or-eq_default l 0 {n = i} (omega (size, past)))
+      ]
+
+pub small-items : (l : List ℕ) → ((i x : ℕ) → get_elem? l i ≡ some x → x < 256) → Small l
+small-items [] each i = omega
+small-items (x ∷ l) each zero = each 0 x refl
+small-items (x ∷ l) each (suc i) = small-items l (λ j. each (suc j)) i
+
+-- ---- Looking up
+
+pub found : {A : Type 0} (l : List A) (i : ℕ) (v d : A) → get_elem? l i ≡ some v → get_or l i d ≡ v
+found [] i v d is = absurd (none-ne-some v is)
+found (x ∷ l) zero v d is = some-injective x v is
+found (x ∷ l) (suc i) v d is = found l i v d is
+
+abbrev pub shr : ℕ → ℕ → ℕ
+shr a k = a / 2 ^ (k % 8)
+
+joined : (b : ℕ) → b < 256 → bit_xor (half_byte 0 (b / 16)) (half_byte 1 (b % 16)) ≡ b * 2 ^ 120
+joined b small =
+    ap (λ a. bit_xor a (b % 16 * 2 ^ 120)) {x = b / 16 * 2 ^ 124} {y = b / 16 * 2 ^ 4 * 2 ^ 120} omega
+    ∙ sym (bit_xor-mul-two-pow 120 (b / 16 * 2 ^ 4) (b % 16))
+    ∙ ap (λ a. a * 2 ^ 120) (mul-two-pow-bit_xor 4 (b / 16) (b % 16) omega ∙ omega)
+
+-- `look0` and `look1` have the products of the two halves of each byte of x, and `sum` is their sum.
+pub both-halves : (x first second look0 look1 sum t0 t1 : List ℕ) (P r h q : ℕ) → h < 2 → q < 16 →
+    length x ≡ 32 → Small x → length look0 ≡ 32 → length look1 ≡ 32 →
+    first ≡ zip_with shr x (replicate 32 4) → second ≡ zip_with bit_and x (replicate 32 15) →
+    ((h p : ℕ) → h < 2 → p < 16 → get_or first (16 * h + p) 0 < 16 →
+      get_or look0 (16 * h + p) 0 ≡ get_or t0 (16 * h + get_or first (16 * h + p) 0) 0) →
+    ((h p : ℕ) → h < 2 → p < 16 → get_or second (16 * h + p) 0 < 16 →
+      get_or look1 (16 * h + p) 0 ≡ get_or t1 (16 * h + get_or second (16 * h + p) 0) 0) →
+    ((n : ℕ) → n < 16 → Product t0 P r h 0 n) → ((n : ℕ) → n < 16 → Product t1 P r h 1 n) →
+    sum ≡ zip_with bit_xor look0 look1 →
+    get_or sum (lane h q) 0 ≡ byte (times (get_or x (lane h q) 0 * 2 ^ 120) P) r
+both-halves x first second look0 look1 sum t0 t1 P r h q low inside size small in0 in1 is0 is1 l0 l1 p0 p1 is =
+    let k : ℕ = lane h q in
+    let b : ℕ = get_or x k 0 in
+    let at0 : get_or first k 0 ≡ b / 16 =
+      ap (λ l. get_or l k 0) is0
+      ∙ lane_of_zip shr refl x (replicate 32 4) k (size ∙ sym (length-replicate 32 4))
+      ∙ ap (shr b) (lane_of_all 32 4 k omega) in
+    let at1 : get_or second k 0 ≡ b % 16 =
+      ap (λ l. get_or l k 0) is1
+      ∙ lane_of_zip bit_and refl x (replicate 32 15) k (size ∙ sym (length-replicate 32 15))
+      ∙ ap (bit_and b) (lane_of_all 32 15 k omega)
+      ∙ bit_and-two-pow-sub-one 4 b in
+    let in_byte : b < 256 = small k in
+      ap (λ l. get_or l k 0) is
+      ∙ lane_of_zip bit_xor refl look0 look1 k (in0 ∙ sym in1)
+      ∙ ap₂ bit_xor
+          (l0 h (15 - q) low omega (omega (at0, in_byte)) ∙ ap (λ n. get_or t0 (16 * h + n) 0) at0 ∙ p0 (b / 16) omega)
+          (l1 h (15 - q) low omega (omega at1) ∙ ap (λ n. get_or t1 (16 * h + n) 0) at1 ∙ p1 (b % 16) omega)
+      ∙ sym (byte-xor (times (half_byte 0 (b / 16)) P) (times (half_byte 1 (b % 16)) P) r)
+      ∙ ap (λ t. byte t r)
+          (sym (times-left (half_byte 0 (b / 16)) (half_byte 1 (b % 16)) P) ∙ ap (λ a. times a P) (joined b in_byte))

@@ -1,0 +1,87 @@
+// Copyright The OpenSSL Project Authors. All Rights Reserved.
+// Licensed under the Apache License 2.0 (the "License").
+// Modified for Rattle in 2026. The changes are under GPL-3.0-only.
+
+//! AES in counter mode, proved to compute what NIST SP 800-38A defines.
+//!
+//! This does the work of crypto/modes/ctr128.c, for a whole message at once. It encrypts 16 counter blocks at a time,
+//! and adds the 256 bytes to the text. `specs/Nist.antt` is the standard, in AnTT. Nothing here panics, and everything
+//! ends.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.aes_core.specs use Holds, encrypt, sum };
+ghost { from Rattle.aes_sixteen.specs use HoldsPlanes, block_of };
+ghost { from Rattle.core.specs.Numbers.Bits use big_endian };
+ghost { from native.List use length };
+
+use aes_core::AES_KEY;
+use aes_sixteen::{AES_PLANES, AES_encrypt16};
+use core::slice::{chunk_at_mut, copy_chunk_at};
+use std::simd::u8x32;
+
+/// Encrypts or decrypts `text` in place. `ivec` is the first counter block. It is one number of 128 bits, the
+/// most significant byte first, which goes up by 1 with each block.
+///
+/// Never use a counter block twice with the same key, in one message or in two: whoever sees both learns the sum of the
+/// texts. Nothing here checks that, and nothing detects a change of the text.
+pub fn AES_ctr128_encrypt(text: &mut [u8], key: &AES_KEY, ivec: &[u8; 16])
+    ensures {
+        (k : List ℕ) → Holds k key.now.rd_key key.now.rounds → text.new ≡ specs.ctr (encrypt k) ivec.now text.old
+    }
+{
+    AES_ctr128_encrypt_planes(text, &AES_PLANES::new(key), ivec);
+}
+
+/// The same, for who keeps the round keys bit by bit. That saves their preparation in each call.
+pub fn AES_ctr128_encrypt_planes(text: &mut [u8], key: &AES_PLANES, ivec: &[u8; 16])
+    ensures {
+        (k : List ℕ) → HoldsPlanes k key.now.keys key.now.rounds →
+          text.new ≡ specs.ctr (encrypt k) ivec.now text.old
+    }
+{
+    let mut counter = u128::from_be_bytes(*ivec);
+    let len = text.len();
+    let mut i: usize = 0;
+    while 256 * i < len {
+        let left = len - 256 * i;
+        let n = if left < 256 { left } else { 256 };
+        add(text.split_at_mut(256 * i).1.split_at_mut(n).0, &AES_encrypt16(&counters(counter), key));
+        counter = counter.wrapping_add(16);
+        i += 1;
+    }
+}
+
+/// 16 counter blocks, from `first` on.
+#[inline(always)]
+fn counters(first: u128) -> [u8; 256]
+    ensures { (j : ℕ) → j < 16 → block_of result j ≡ big_endian 16 ((first + j) % 2 ^ 128) }
+{
+    let mut out = [0; 256];
+    let mut j: usize = 0;
+    while j < 16 {
+        *chunk_at_mut::<u8, 16>(out.as_mut_slice(), 16 * j) = first.wrapping_add(j as u128).to_be_bytes();
+        j += 1;
+    }
+    out
+}
+
+/// Adds the first bytes of `stream` to those of `text`.
+pub fn add(text: &mut [u8], stream: &[u8])
+    requires { length text.old ≤ length stream.now }
+    ensures { text.new ≡ sum text.old stream.now }
+{
+    let len = text.len();
+    let mut i: usize = 0;
+    while i < len / 32 {
+        let chunk = chunk_at_mut::<u8, 32>(text, 32 * i);
+        *chunk = (u8x32::from_array(*chunk) ^ u8x32::from_array(copy_chunk_at::<u8, 32>(stream, 32 * i))).to_array();
+        i += 1;
+    }
+    let mut j = 32 * i;
+    while j < len {
+        text[j] ^= stream[j];
+        j += 1;
+    }
+}

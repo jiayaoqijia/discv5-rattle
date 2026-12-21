@@ -1,0 +1,140 @@
+// Copyright The OpenSSL Project Authors. All Rights Reserved.
+// Licensed under the Apache License 2.0 (the "License").
+// Modified for Rattle in 2026. The changes are under GPL-3.0-only.
+
+//! HMAC with SHA-224 and SHA-256, whose blocks have 64 bytes.
+
+use sha256::{SHA256, SHA256_CTX, SHA256_Final, SHA256_Init, SHA256_Update, SHA224, SHA224_Init};
+
+ghost { from Rattle.hmac_sha2.specs use Keyed256, Took256, each_xor, filled, hmac, key0, mac };
+ghost { from Rattle.sha256.specs use digest, iv224, iv256, sha224, sha256 };
+
+/// A text whose MAC is being computed, as in `HMAC_CTX`.
+#[derive(Clone, Copy)]
+pub struct HMAC_SHA256_CTX {
+    pub md_ctx: SHA256_CTX,
+    pub i_ctx: SHA256_CTX,
+    pub o_ctx: SHA256_CTX,
+}
+
+/// A short key, with zeros at its end.
+fn fill(key: &[u8]) -> [u8; 64]
+    requires { length key.now ≤ 64 }
+    ensures { result ≡ filled 64 key.now }
+{
+    let mut k0 = [0; 64];
+    k0.split_at_mut(key.len()).0.copy_from_slice(key);
+    k0
+}
+
+/// The exclusive or of each byte with `pad`.
+fn with_pad(k0: &[u8; 64], pad: u8) -> [u8; 64]
+    ensures { result ≡ each_xor pad k0.now }
+{
+    let mut out = [0; 64];
+    let mut i = 0;
+    while i < 64 {
+        out[i] = k0[i] ^ pad;
+        i += 1;
+    }
+    out
+}
+
+/// Starts both hashes with a key that isn't longer than a block.
+fn start(empty: &SHA256_CTX, key: &[u8]) -> HMAC_SHA256_CTX
+    requires { length key.now ≤ 64 }
+    ensures {
+        (iv : List ℕ) → Took256 iv [] empty.now →
+          Keyed256 iv (filled 64 key.now) [] result.md_ctx result.i_ctx result.o_ctx
+    }
+{
+    let k0 = fill(key);
+    let mut i_ctx = *empty;
+    SHA256_Update(&mut i_ctx, &with_pad(&k0, 0x36));
+    let mut o_ctx = *empty;
+    SHA256_Update(&mut o_ctx, &with_pad(&k0, 0x5c));
+    HMAC_SHA256_CTX { md_ctx: i_ctx, i_ctx, o_ctx }
+}
+
+/// Sets the key of an HMAC with SHA-256.
+pub fn HMAC_SHA256_Init(key: &[u8]) -> HMAC_SHA256_CTX
+    ensures { Keyed256 iv256 (key0 sha256 64 key.now) [] result.md_ctx result.i_ctx result.o_ctx }
+{
+    let empty = SHA256_Init();
+    if key.len() <= 64 { start(&empty, key) } else { start(&empty, &SHA256(key)) }
+}
+
+/// Sets the key of an HMAC with SHA-224.
+pub fn HMAC_SHA224_Init(key: &[u8]) -> HMAC_SHA256_CTX
+    ensures { Keyed256 iv224 (key0 sha224 64 key.now) [] result.md_ctx result.i_ctx result.o_ctx }
+{
+    let empty = SHA224_Init();
+    if key.len() <= 64 { start(&empty, key) } else { start(&empty, &SHA224(key)) }
+}
+
+/// Starts a new text with the key that is already set.
+pub fn HMAC_SHA256_Init_reuse(ctx: &mut HMAC_SHA256_CTX)
+    ensures {
+        (iv k0 text : List ℕ) → Keyed256 iv k0 text ctx.old.md_ctx ctx.old.i_ctx ctx.old.o_ctx →
+          Keyed256 iv k0 [] ctx.new.md_ctx ctx.new.i_ctx ctx.new.o_ctx
+    }
+{
+    ctx.md_ctx = ctx.i_ctx;
+}
+
+/// Appends `data` to the text.
+pub fn HMAC_SHA256_Update(ctx: &mut HMAC_SHA256_CTX, data: &[u8])
+    ensures {
+        (iv k0 text : List ℕ) → Keyed256 iv k0 text ctx.old.md_ctx ctx.old.i_ctx ctx.old.o_ctx →
+          Keyed256 iv k0 (text ++ «data».now) ctx.new.md_ctx ctx.new.i_ctx ctx.new.o_ctx
+    }
+{
+    SHA256_Update(&mut ctx.md_ctx, data);
+}
+
+/// The MAC with SHA-256 of the text so far. The context can go on.
+pub fn HMAC_SHA256_Final(ctx: &HMAC_SHA256_CTX) -> [u8; 32]
+    ensures {
+        (k0 text : List ℕ) → Keyed256 iv256 k0 text ctx.now.md_ctx ctx.now.i_ctx ctx.now.o_ctx →
+          result ≡ mac sha256 k0 text
+    }
+{
+    let inner = SHA256_Final(&ctx.md_ctx);
+    let mut outer = ctx.o_ctx;
+    SHA256_Update(&mut outer, &inner);
+    SHA256_Final(&outer)
+}
+
+/// The MAC with SHA-224 of the text so far. The context can go on.
+pub fn HMAC_SHA224_Final(ctx: &HMAC_SHA256_CTX) -> [u8; 28]
+    ensures {
+        (k0 text : List ℕ) → Keyed256 iv224 k0 text ctx.now.md_ctx ctx.now.i_ctx ctx.now.o_ctx →
+          result ≡ mac sha224 k0 text
+    }
+{
+    let inner = SHA256_Final(&ctx.md_ctx);
+    let mut outer = ctx.o_ctx;
+    SHA256_Update(&mut outer, inner.split_at(28).0);
+    let whole = SHA256_Final(&outer);
+    let mut md = [0; 28];
+    md.copy_from_slice(whole.split_at(28).0);
+    md
+}
+
+/// The MAC of `data` with SHA-256.
+pub fn HMAC_SHA256(key: &[u8], data: &[u8]) -> [u8; 32]
+    ensures { result ≡ hmac sha256 64 key.now «data».now }
+{
+    let mut ctx = HMAC_SHA256_Init(key);
+    HMAC_SHA256_Update(&mut ctx, data);
+    HMAC_SHA256_Final(&ctx)
+}
+
+/// The MAC of `data` with SHA-224.
+pub fn HMAC_SHA224(key: &[u8], data: &[u8]) -> [u8; 28]
+    ensures { result ≡ hmac sha224 64 key.now «data».now }
+{
+    let mut ctx = HMAC_SHA224_Init(key);
+    HMAC_SHA256_Update(&mut ctx, data);
+    HMAC_SHA224_Final(&ctx)
+}

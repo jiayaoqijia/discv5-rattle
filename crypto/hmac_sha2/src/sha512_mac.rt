@@ -1,0 +1,140 @@
+// Copyright The OpenSSL Project Authors. All Rights Reserved.
+// Licensed under the Apache License 2.0 (the "License").
+// Modified for Rattle in 2026. The changes are under GPL-3.0-only.
+
+//! HMAC with SHA-384 and SHA-512, whose blocks have 128 bytes.
+
+use sha512::{SHA512, SHA512_CTX, SHA512_Final, SHA512_Init, SHA512_Update, SHA384, SHA384_Init};
+
+ghost { from Rattle.hmac_sha2.specs use Keyed512, Took512, each_xor, filled, hmac, key0, mac };
+ghost { from Rattle.sha512.specs use digest, iv384, iv512, sha384, sha512 };
+
+/// A text whose MAC is being computed, as in `HMAC_CTX`.
+#[derive(Clone, Copy)]
+pub struct HMAC_SHA512_CTX {
+    pub md_ctx: SHA512_CTX,
+    pub i_ctx: SHA512_CTX,
+    pub o_ctx: SHA512_CTX,
+}
+
+/// A short key, with zeros at its end.
+fn fill(key: &[u8]) -> [u8; 128]
+    requires { length key.now ≤ 128 }
+    ensures { result ≡ filled 128 key.now }
+{
+    let mut k0 = [0; 128];
+    k0.split_at_mut(key.len()).0.copy_from_slice(key);
+    k0
+}
+
+/// The exclusive or of each byte with `pad`.
+fn with_pad(k0: &[u8; 128], pad: u8) -> [u8; 128]
+    ensures { result ≡ each_xor pad k0.now }
+{
+    let mut out = [0; 128];
+    let mut i = 0;
+    while i < 128 {
+        out[i] = k0[i] ^ pad;
+        i += 1;
+    }
+    out
+}
+
+/// Starts both hashes with a key that isn't longer than a block.
+fn start(empty: &SHA512_CTX, key: &[u8]) -> HMAC_SHA512_CTX
+    requires { length key.now ≤ 128 }
+    ensures {
+        (iv : List ℕ) → Took512 iv [] empty.now →
+          Keyed512 iv (filled 128 key.now) [] result.md_ctx result.i_ctx result.o_ctx
+    }
+{
+    let k0 = fill(key);
+    let mut i_ctx = *empty;
+    SHA512_Update(&mut i_ctx, &with_pad(&k0, 0x36));
+    let mut o_ctx = *empty;
+    SHA512_Update(&mut o_ctx, &with_pad(&k0, 0x5c));
+    HMAC_SHA512_CTX { md_ctx: i_ctx, i_ctx, o_ctx }
+}
+
+/// Sets the key of an HMAC with SHA-512.
+pub fn HMAC_SHA512_Init(key: &[u8]) -> HMAC_SHA512_CTX
+    ensures { Keyed512 iv512 (key0 sha512 128 key.now) [] result.md_ctx result.i_ctx result.o_ctx }
+{
+    let empty = SHA512_Init();
+    if key.len() <= 128 { start(&empty, key) } else { start(&empty, &SHA512(key)) }
+}
+
+/// Sets the key of an HMAC with SHA-384.
+pub fn HMAC_SHA384_Init(key: &[u8]) -> HMAC_SHA512_CTX
+    ensures { Keyed512 iv384 (key0 sha384 128 key.now) [] result.md_ctx result.i_ctx result.o_ctx }
+{
+    let empty = SHA384_Init();
+    if key.len() <= 128 { start(&empty, key) } else { start(&empty, &SHA384(key)) }
+}
+
+/// Starts a new text with the key that is already set.
+pub fn HMAC_SHA512_Init_reuse(ctx: &mut HMAC_SHA512_CTX)
+    ensures {
+        (iv k0 text : List ℕ) → Keyed512 iv k0 text ctx.old.md_ctx ctx.old.i_ctx ctx.old.o_ctx →
+          Keyed512 iv k0 [] ctx.new.md_ctx ctx.new.i_ctx ctx.new.o_ctx
+    }
+{
+    ctx.md_ctx = ctx.i_ctx;
+}
+
+/// Appends `data` to the text.
+pub fn HMAC_SHA512_Update(ctx: &mut HMAC_SHA512_CTX, data: &[u8])
+    ensures {
+        (iv k0 text : List ℕ) → Keyed512 iv k0 text ctx.old.md_ctx ctx.old.i_ctx ctx.old.o_ctx →
+          Keyed512 iv k0 (text ++ «data».now) ctx.new.md_ctx ctx.new.i_ctx ctx.new.o_ctx
+    }
+{
+    SHA512_Update(&mut ctx.md_ctx, data);
+}
+
+/// The MAC with SHA-512 of the text so far. The context can go on.
+pub fn HMAC_SHA512_Final(ctx: &HMAC_SHA512_CTX) -> [u8; 64]
+    ensures {
+        (k0 text : List ℕ) → Keyed512 iv512 k0 text ctx.now.md_ctx ctx.now.i_ctx ctx.now.o_ctx →
+          result ≡ mac sha512 k0 text
+    }
+{
+    let inner = SHA512_Final(&ctx.md_ctx);
+    let mut outer = ctx.o_ctx;
+    SHA512_Update(&mut outer, &inner);
+    SHA512_Final(&outer)
+}
+
+/// The MAC with SHA-384 of the text so far. The context can go on.
+pub fn HMAC_SHA384_Final(ctx: &HMAC_SHA512_CTX) -> [u8; 48]
+    ensures {
+        (k0 text : List ℕ) → Keyed512 iv384 k0 text ctx.now.md_ctx ctx.now.i_ctx ctx.now.o_ctx →
+          result ≡ mac sha384 k0 text
+    }
+{
+    let inner = SHA512_Final(&ctx.md_ctx);
+    let mut outer = ctx.o_ctx;
+    SHA512_Update(&mut outer, inner.split_at(48).0);
+    let whole = SHA512_Final(&outer);
+    let mut md = [0; 48];
+    md.copy_from_slice(whole.split_at(48).0);
+    md
+}
+
+/// The MAC of `data` with SHA-512.
+pub fn HMAC_SHA512(key: &[u8], data: &[u8]) -> [u8; 64]
+    ensures { result ≡ hmac sha512 128 key.now «data».now }
+{
+    let mut ctx = HMAC_SHA512_Init(key);
+    HMAC_SHA512_Update(&mut ctx, data);
+    HMAC_SHA512_Final(&ctx)
+}
+
+/// The MAC of `data` with SHA-384.
+pub fn HMAC_SHA384(key: &[u8], data: &[u8]) -> [u8; 48]
+    ensures { result ≡ hmac sha384 128 key.now «data».now }
+{
+    let mut ctx = HMAC_SHA384_Init(key);
+    HMAC_SHA512_Update(&mut ctx, data);
+    HMAC_SHA384_Final(&ctx)
+}

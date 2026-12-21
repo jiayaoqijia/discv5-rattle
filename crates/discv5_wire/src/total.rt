@@ -1,0 +1,17 @@
+// The crate's root in the builds with proofs, where `lib.rs` can't say this: all
+// functions here end, and none of them panics.
+
+#![dialect(Rust)]
+#![total]
+#![targets("x86_64-linux")]
+
+mod keys;
+mod message;
+mod packet;
+
+pub use keys::{Keys, challenge_signature, check_signature, derive_keys, recover_keys};
+pub use message::{Message, MessageError, RequestId};
+pub use packet::{
+    FEWEST_BYTES, Kind, MOST_BYTES, Nonce, Packet, PacketError, Start, decrypt, seal_handshake,
+    seal_message, who_are_you,
+};

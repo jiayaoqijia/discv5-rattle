@@ -1,0 +1,348 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The key schedule: each turn of the code's loops writes two words of the standard's.
+
+from Prim.Native.Nat use bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.aes_core.crate.proofs.Bytes use byte-xor, eight, or_of
+from Rattle.aes_core.crate.proofs.Columns use xtimes-small
+from Rattle.aes_core.crate.proofs.Places use byte-down, byte-up
+from Rattle.aes_core.specs.Fips use key_expansion, power, rcon, rot_word, sub_bytes, sum, temp, word, xtimes
+from Rattle.aes_core.specs.Internal use byte, bytes, bytes4, words
+from Rattle.aes_core.specs.Lemmas.Keys use word-high, word-low
+from Rattle.aes_core.specs.Lemmas.Products use mul2
+from native.Bits use bit_or-zero, zero-bit_or
+from native.Bool use eqb, leb, ltb
+from native.List use
+    drop, drop-drop, drop-take, get_or, get_or-append, get_or-append_right, get_or-take, length,
+    length-take_of_le, set, take, take-take
+from std.Bool use cond, false, true, ◌&&◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Words of 4 bytes in words of 64 bits
+
+abbrev pub high4 : ℕ → List ℕ
+high4 k = [ byte 4 k, byte 5 k, byte 6 k, byte 7 k ]
+
+pub same4 : {a b c d e f g h : ℕ} → a ≡ e → b ≡ f → c ≡ g → d ≡ h → [ a, b, c, d ] ≡ [ e, f, g, h ]
+same4 p q r s = ap₂ ◌∷◌ p (ap₂ ◌∷◌ q (ap₂ ◌∷◌ r (ap₂ ◌∷◌ s refl)))
+
+pub low-half : (k : ℕ) → bytes4 (k % 2 ^ 32) ≡ bytes4 k
+unfolding byte
+low-half k = same4 omega omega omega omega
+
+pub high-half : (k : ℕ) → bytes4 (k / 2 ^ 32) ≡ high4 k
+unfolding byte
+high-half k = same4 omega omega omega omega
+
+pub bytes4-xor : (a b : ℕ) → bytes4 (bit_xor a b) ≡ sum (bytes4 a) (bytes4 b)
+unfolding sum
+bytes4-xor a b = same4 (byte-xor 0 a b) (byte-xor 1 a b) (byte-xor 2 a b) (byte-xor 3 a b)
+
+none-above : (a j : ℕ) → a < 2 ^ 32 → 4 ≤ j → j < 8 → byte j a ≡ 0
+unfolding byte
+none-above a j small above below =
+    let case : (j ≡ 4) ⊎ ((j ≡ 5) ⊎ ((j ≡ 6) ⊎ (j ≡ 7))) = omega in
+    let at : (n : ℕ) → a / 2 ^ (8 * n) % 2 ^ 8 ≡ 0 → j ≡ n → a / 2 ^ (8 * j) % 2 ^ 8 ≡ 0 = λ n is same.
+      subst (λ m. a / 2 ^ (8 * m) % 2 ^ 8 ≡ 0) (sym same) is in
+    elim case [
+      | inl p ↦ at 4 omega p
+      | inr (inl p) ↦ at 5 omega p
+      | inr (inr (inl p)) ↦ at 6 omega p
+      | inr (inr (inr p)) ↦ at 7 omega p
+    ]
+
+pub joined-low : (a b : ℕ) → bytes4 (bit_or a (b * 2 ^ 32 % 2 ^ 64)) ≡ bytes4 a
+joined-low a b =
+    let at : (j : ℕ) → j < 4 → byte j (bit_or a (b * 2 ^ 32 % 2 ^ 64)) ≡ byte j a = λ j below.
+      let no : leb 4 j ≡ false = grind in
+        or_of refl (byte-up 64 4 j b omega ∙ ap (λ c. cond c (byte (j - 4) b) 0) no) ∙ bit_or-zero (byte j a) in
+      same4 (at 0 omega) (at 1 omega) (at 2 omega) (at 3 omega)
+
+pub joined-high : (a b : ℕ) → a < 2 ^ 32 → high4 (bit_or a (b * 2 ^ 32 % 2 ^ 64)) ≡ bytes4 b
+joined-high a b small =
+    let at : (j : ℕ) → 4 ≤ j → j < 8 → byte j (bit_or a (b * 2 ^ 32 % 2 ^ 64)) ≡ byte (j - 4) b = λ j above below.
+      let yes : leb 4 j ≡ true = grind in
+        or_of (none-above a j small above below)
+          (byte-up 64 4 j b omega ∙ ap (λ c. cond c (byte (j - 4) b) 0) yes)
+        ∙ zero-bit_or (byte (j - 4) b) in
+      same4 (at 4 omega omega) (at 5 omega omega) (at 6 omega omega) (at 7 omega omega)
+
+pub rotated : (w : ℕ) → w < 2 ^ 32 → bytes4 (bit_or (w / 2 ^ 8) (w * 2 ^ 24 % 2 ^ 32)) ≡ rot_word (bytes4 w)
+rotated w small =
+    let part : (j : ℕ) → j < 4 → byte j (bit_or (w / 2 ^ 8) (w * 2 ^ 24 % 2 ^ 32))
+        ≡ bit_or (byte (j + 1) w) (cond (leb 3 j) (byte (j - 3) w) 0) = λ j below.
+      or_of (byte-down 1 j w) (byte-up 32 3 j w omega) in
+      same4 (part 0 omega ∙ bit_or-zero _) (part 1 omega ∙ bit_or-zero _) (part 2 omega ∙ bit_or-zero _)
+        (part 3 omega ∙ ap (λ n. bit_or n (byte 0 w)) (none-above w 4 small omega omega) ∙ zero-bit_or _)
+
+-- ---- Lists of words
+
+pub words-append : (xs ys : List ℕ) → words (xs ++ ys) ≡ words xs ++ words ys
+words-append [] ys = refl
+words-append (x ∷ xs) ys = ap (λ r. bytes4 x ∷ high4 x ∷ r) (words-append xs ys)
+
+pub length-words : (ks : List ℕ) → length (words ks) ≡ 2 * length ks
+length-words [] = refl
+length-words (k ∷ ks) = omega (length-words ks)
+
+pub put-last : (l : List ℕ) (i v : ℕ) → i < length l → take (suc i) (set l i v) ≡ take i l ++ [ v ]
+put-last [] i v below = absurd omega
+put-last (x ∷ l) zero v below = refl
+put-last (x ∷ l) (suc i) v below = ap (λ r. x ∷ r) (put-last l i v omega)
+
+pub words-put : (l : List ℕ) (i v : ℕ) → i < length l →
+    words (take (suc i) (set l i v)) ≡ words (take i l) ++ [ bytes4 v, high4 v ]
+words-put l i v below = ap words (put-last l i v below) ∙ words-append (take i l) [ v ]
+
+-- ---- The standard's schedule, two words at a time
+
+abbrev next : ℕ → List ℕ → List (List ℕ) → ℕ → List ℕ
+next Nk key w i = cond (ltb i Nk) (take 4 (drop (4 * i) key)) (sum (word w (i - Nk)) (temp Nk w i))
+
+two-more : (Nk : ℕ) (key : List ℕ) (w : List (List ℕ)) (i : ℕ) (a b : List ℕ) → w ≡ key_expansion Nk key (2 * i) →
+    a ≡ next Nk key w (2 * i) → b ≡ next Nk key (w ++ [ a ]) (suc (2 * i)) →
+    w ++ [ a, b ] ≡ key_expansion Nk key (2 * suc i)
+unfolding key_expansion
+two-more Nk key w i a b is p q =
+    let n : ℕ = 2 * i in
+    let one : key_expansion Nk key (suc n) ≡ w ++ [ a ] =
+      ap (λ v. v ++ [ next Nk key v n ]) (sym is) ∙ ap (λ c. w ++ [ c ]) (sym p) in
+    let two : key_expansion Nk key (suc (suc n)) ≡ (w ++ [ a ]) ++ [ b ] =
+      ap (λ v. v ++ [ next Nk key v (suc n) ]) one ∙ ap (λ c. (w ++ [ a ]) ++ [ c ]) (sym q) in
+    let at : suc (suc n) ≡ 2 * suc i = omega in
+      sym (append_assoc w [ a ] [ b ]) ∙ sym two ∙ ap (key_expansion Nk key) at
+
+-- The words that are the key itself.
+pub loaded : (Nk : ℕ) (key : List ℕ) (w : List (List ℕ)) (i v : ℕ) → suc (2 * i) < Nk →
+    w ≡ key_expansion Nk key (2 * i) → bytes v ≡ take 8 (drop (8 * i) key) →
+    w ++ [ bytes4 v, high4 v ] ≡ key_expansion Nk key (2 * suc i)
+loaded Nk key w i v below is from_key =
+    let yes : ltb (2 * i) Nk ≡ true = grind in
+    let yes2 : ltb (suc (2 * i)) Nk ≡ true = grind in
+    let at : 8 * i ≡ 4 * (2 * i) = omega in
+    let at2 : 8 * i + 4 ≡ 4 * suc (2 * i) = omega in
+      two-more Nk key w i (bytes4 v) (high4 v) is
+        (ap (take 4) from_key
+        ∙ take-take 4 8 (drop (8 * i) key)
+        ∙ ap (λ n. take 4 (drop n key)) at
+        ∙ ap (λ c. cond c (take 4 (drop (4 * (2 * i)) key)) (sum (word w (2 * i - Nk)) (temp Nk w (2 * i)))) (sym yes))
+        (ap (drop 4) from_key
+        ∙ drop-take 4 8 (drop (8 * i) key)
+        ∙ ap (take 4) (drop-drop 4 (8 * i) key ∙ ap (λ n. drop n key) at2)
+        ∙ ap
+            (λ c. cond c (take 4 (drop (4 * suc (2 * i)) key))
+              (sum (word (w ++ [ bytes4 v ]) (suc (2 * i) - Nk)) (temp Nk (w ++ [ bytes4 v ]) (suc (2 * i)))))
+            (sym yes2))
+
+-- The code counts in 64-bit words, and has 2, 3 or 4 of them in a key.
+
+abbrev pub Size : ℕ → Type 0
+Size n = (n ≡ 2) ⊎ ((n ≡ 3) ⊎ (n ≡ 4))
+
+sized : (P : ℕ → Type 0) → P 2 → P 3 → P 4 → (n : ℕ) → Size n → P n
+sized P two three four n size =
+    elim size [
+      | inl p ↦ subst P (sym p) two
+      | inr (inl p) ↦ subst P (sym p) three
+      | inr (inr p) ↦ subst P (sym p) four
+    ]
+
+even : (n i : ℕ) → Size n → 2 * i % (2 * n) ≡ 2 * (i % n)
+even n i = sized (λ n. 2 * i % (2 * n) ≡ 2 * (i % n)) omega omega omega n
+
+odd : (n i : ℕ) → Size n → suc (2 * i) % (2 * n) ≡ suc (2 * (i % n))
+odd n i = sized (λ n. suc (2 * i) % (2 * n) ≡ suc (2 * (i % n))) omega omega omega n
+
+halves : (n i : ℕ) → Size n → 2 * i / (2 * n) ≡ i / n
+halves n i = sized (λ n. 2 * i / (2 * n) ≡ i / n) omega omega omega n
+
+-- What the standard calls temp, from the 64-bit word before it.
+
+before : (l : List ℕ) (i k : ℕ) → 1 ≤ i → i ≤ length l → get_or l (i - 1) 0 ≡ k →
+    word (words (take i l)) (2 * i - 1) ≡ high4 k
+before l i k some fits is =
+    let at : 2 * i - 1 ≡ 2 * (i - 1) + 1 = omega in
+    let long : length (take i l) ≡ i = length-take_of_le i l fits in
+      ap (word (words (take i l))) at
+      ∙ word-high (take i l) (i - 1) (omega long)
+      ∙ ap high4 (get_or-take i l (i - 1) 0 omega ∙ is)
+
+pub temp-first : (n : ℕ) (l : List ℕ) (i k : ℕ) → Size n → 1 ≤ i → i ≤ length l → get_or l (i - 1) 0 ≡ k → i % n ≡ 0 →
+    temp (2 * n) (words (take i l)) (2 * i) ≡ sum (sub_bytes (rot_word (high4 k))) (rcon (i / n))
+unfolding temp
+temp-first n l i k size some fits is first =
+    let w : List (List ℕ) = words (take i l) in
+    let rest : List ℕ =
+      cond (ltb 6 (2 * n) && eqb (2 * i % (2 * n)) 4) (sub_bytes (word w (2 * i - 1))) (word w (2 * i - 1)) in
+    let yes : eqb (2 * i % (2 * n)) 0 ≡ true = ap (λ r. eqb r 0) (even n i size ∙ ap (λ r. 2 * r) first) in
+      ap (λ c. cond c (sum (sub_bytes (rot_word (word w (2 * i - 1)))) (rcon (2 * i / (2 * n)))) rest) yes
+      ∙ ap₂ (λ a q. sum (sub_bytes (rot_word a)) (rcon q)) (before l i k some fits is) (halves n i size)
+
+pub temp-middle : (l : List ℕ) (i k : ℕ) → 1 ≤ i → i ≤ length l → get_or l (i - 1) 0 ≡ k → i % 4 ≡ 2 →
+    temp 8 (words (take i l)) (2 * i) ≡ sub_bytes (high4 k)
+unfolding temp
+temp-middle l i k some fits is middle =
+    let w : List (List ℕ) = words (take i l) in
+    let r : 2 * i % 8 ≡ 4 = omega in
+    let a : List ℕ = word w (2 * i - 1) in
+      ap
+        (λ r. cond (eqb r 0) (sum (sub_bytes (rot_word a)) (rcon (2 * i / 8))) (cond (eqb r 4) (sub_bytes a) a)) r
+      ∙ ap sub_bytes (before l i k some fits is)
+
+pub temp-other : (n : ℕ) (l : List ℕ) (i k : ℕ) → Size n → 1 ≤ i → i ≤ length l → get_or l (i - 1) 0 ≡ k →
+    0 < i % n → (n ≡ 4 → i % n ≡ 2 → ⊥) →
+    temp (2 * n) (words (take i l)) (2 * i) ≡ high4 k
+unfolding temp
+temp-other n l i k size some fits is later not_middle =
+    let w : List (List ℕ) = words (take i l) in
+    let a : List ℕ = word w (2 * i - 1) in
+    let first : List ℕ = sum (sub_bytes (rot_word a)) (rcon (2 * i / (2 * n))) in
+    let r : 2 * i % (2 * n) ≡ 2 * (i % n) = even n i size in
+    let no : eqb (2 * i % (2 * n)) 0 ≡ false = grind only (r, later) in
+    let short : (n ≡ 2) ⊎ (n ≡ 3) → (ltb 6 (2 * n) && eqb (2 * i % (2 * n)) 4) ≡ false = λ few.
+      let small : ltb 6 (2 * n) ≡ false = grind only (few) in ap (λ c. c && eqb (2 * i % (2 * n)) 4) small in
+    let long : n ≡ 4 → (ltb 6 (2 * n) && eqb (2 * i % (2 * n)) 4) ≡ false = λ four.
+      let apart : (i % n ≡ 2) ⊎ ((i % n < 2) ⊎ (2 < i % n)) = omega in
+      let none : eqb (2 * i % (2 * n)) 4 ≡ false = elim apart [
+          | inl two ↦ absurd (not_middle four two)
+          | inr (inl less) ↦ grind only (r, less)
+          | inr (inr more) ↦ grind only (r, more)
+        ] in
+      let big : ltb 6 (2 * n) ≡ true = grind only (four) in
+        ap₂ ◌&&◌ big none in
+    let no2 : (ltb 6 (2 * n) && eqb (2 * i % (2 * n)) 4) ≡ false = elim size [
+        | inl p ↦ short (inl p)
+        | inr (inl p) ↦ short (inr p)
+        | inr (inr p) ↦ long p
+      ] in
+      ap (λ c. cond c first (cond (ltb 6 (2 * n) && eqb (2 * i % (2 * n)) 4) (sub_bytes a) a)) no
+      ∙ ap (λ c. cond c (sub_bytes a) a) no2
+      ∙ before l i k some fits is
+
+-- The second of two words takes the first one as it is.
+temp-second : (n : ℕ) (w : List (List ℕ)) (a : List ℕ) (i : ℕ) → Size n → length w ≡ 2 * i →
+    temp (2 * n) (w ++ [ a ]) (suc (2 * i)) ≡ a
+unfolding temp
+temp-second n w a i size long =
+    let r : suc (2 * i) % (2 * n) ≡ suc (2 * (i % n)) = odd n i size in
+    let v : List (List ℕ) = w ++ [ a ] in
+    let same : word v (2 * i) ≡ a =
+      get_or-append_right w [ a ] [] (2 * i) omega
+      ∙ (let at : 2 * i - length w ≡ 0 = omega in ap (λ n. get_or [ a ] n []) at) in
+    let no : eqb (suc (2 * i) % (2 * n)) 0 ≡ false = grind only (r) in
+    let no2 : eqb (suc (2 * i) % (2 * n)) 4 ≡ false = ap (λ m. eqb m 4) r ∙ never (i % n) in
+    let none : (ltb 6 (2 * n) && eqb (suc (2 * i) % (2 * n)) 4) ≡ false = grind_qf only (no2) in
+    let at : suc (2 * i) - 1 ≡ 2 * i = omega in
+    let first : List ℕ =
+      sum (sub_bytes (rot_word (word v (suc (2 * i) - 1)))) (rcon (suc (2 * i) / (2 * n))) in
+    let b : List ℕ = word v (suc (2 * i) - 1) in
+      ap (λ c. cond c first (cond (ltb 6 (2 * n) && eqb (suc (2 * i) % (2 * n)) 4) (sub_bytes b) b)) no
+      ∙ ap (λ c. cond c (sub_bytes b) b) none
+      ∙ ap (word v) at
+      ∙ same
+  where
+    never : (m : ℕ) → eqb (suc (2 * m)) 4 ≡ false
+    never m = grind
+
+pub grown : (n : ℕ) (key l : List ℕ) (i old lo hi : ℕ) (t : List ℕ) → Size n → n ≤ i → i ≤ length l →
+    words (take i l) ≡ key_expansion (2 * n) key (2 * i) → get_or l (i - n) 0 ≡ old →
+    t ≡ temp (2 * n) (words (take i l)) (2 * i) →
+    bytes4 lo ≡ sum (bytes4 old) t → bytes4 hi ≡ sum (high4 old) (bytes4 lo) →
+    words (take i l) ++ [ bytes4 lo, bytes4 hi ] ≡ key_expansion (2 * n) key (2 * suc i)
+grown n key l i old lo hi t size late fits is is_old is_t is_lo is_hi =
+    let w : List (List ℕ) = words (take i l) in
+    let v : List (List ℕ) = w ++ [ bytes4 lo ] in
+    let long : length (take i l) ≡ i = length-take_of_le i l fits in
+    let many : length w ≡ 2 * i = length-words (take i l) ∙ ap (λ n. 2 * n) long in
+    let some : 0 < n = omega size in
+    let no : ltb (2 * i) (2 * n) ≡ false = grind only (late) in
+    let no2 : ltb (suc (2 * i)) (2 * n) ≡ false = grind only (late) in
+    let at : 2 * i - 2 * n ≡ 2 * (i - n) = omega in
+    let at2 : suc (2 * i) - 2 * n ≡ 2 * (i - n) + 1 = omega in
+    let same : get_or (take i l) (i - n) 0 ≡ old = get_or-take i l (i - n) 0 omega ∙ is_old in
+    let low : word w (2 * i - 2 * n) ≡ bytes4 old =
+      ap (word w) at ∙ word-low (take i l) (i - n) (omega (long, some, late)) ∙ ap bytes4 same in
+    let high : word v (suc (2 * i) - 2 * n) ≡ high4 old =
+      ap (word v) at2
+      ∙ get_or-append w [ bytes4 lo ] [] (2 * (i - n) + 1) (omega (many, some, late))
+      ∙ word-high (take i l) (i - n) (omega (long, some, late))
+      ∙ ap high4 same in
+      two-more (2 * n) key w i (bytes4 lo) (bytes4 hi) is
+        (is_lo
+        ∙ ap₂ sum (sym low) is_t
+        ∙ ap (λ c. cond c (take 4 (drop (4 * (2 * i)) key)) (sum (word w (2 * i - 2 * n)) (temp (2 * n) w (2 * i))))
+            (sym no))
+        (is_hi
+        ∙ ap₂ sum (sym high) (sym (temp-second n w (bytes4 lo) i size many))
+        ∙ ap
+            (λ c. cond c (take 4 (drop (4 * suc (2 * i)) key))
+              (sum (word v (suc (2 * i) - 2 * n)) (temp (2 * n) v (suc (2 * i)))))
+            (sym no2))
+
+-- ---- The round constants
+
+pub power-next : (k : ℕ) → power 2 (suc k) ≡ xtimes (power 2 k)
+unfolding power
+power-next k = mul2 (power 2 k)
+
+pub power-small : (k : ℕ) → power 2 k < 256
+unfolding power
+power-small zero = omega
+power-small (suc k) = subst (λ n. n < 256) (sym (mul2 (power 2 k))) (xtimes-small (power 2 k) (power-small k))
+
+abbrev pub turn : ℕ → ℕ → ℕ
+turn n i = (i + n - 1) / n - 1
+
+pub turn-now : (n i : ℕ) → Size n → i % n ≡ 0 → turn n i ≡ i / n - 1
+turn-now n i = sized (λ n. i % n ≡ 0 → turn n i ≡ i / n - 1) (λ e. omega) (λ e. omega) (λ e. omega) n
+
+pub turn-next : (n i : ℕ) → Size n → i % n ≡ 0 → n ≤ i → turn n (suc i) ≡ suc (turn n i)
+turn-next n i =
+    sized (λ n. i % n ≡ 0 → n ≤ i → turn n (suc i) ≡ suc (turn n i)) (λ e f. omega) (λ e f. omega) (λ e f. omega) n
+
+pub turn-same : (n i : ℕ) → Size n → 0 < i % n → turn n (suc i) ≡ turn n i
+turn-same n i = sized (λ n. 0 < i % n → turn n (suc i) ≡ turn n i) (λ e. omega) (λ e. omega) (λ e. omega) n
+
+xtimes-zero : xtimes 0 ≡ 0
+unfolding xtimes
+xtimes-zero = refl
+
+byte-first : (c : ℕ) → c < 256 → byte 0 c ≡ c
+unfolding byte
+byte-first c small = omega
+
+byte-none : (c j : ℕ) → c < 256 → 0 < j → j < 8 → byte j c ≡ 0
+unfolding byte
+byte-none c j small some below =
+    eight (λ j. 0 < j → c / 2 ^ (8 * j) % 2 ^ 8 ≡ 0) (λ h. absurd omega) (λ h. omega) (λ h. omega) (λ h. omega)
+      (λ h. omega) (λ h. omega) (λ h. omega) (λ h. omega) j below some
+
+from-first : (r c : ℕ) → r < 2 ^ 64 → byte 0 r ≡ c → byte 1 r ≡ 0 → byte 2 r ≡ 0 → byte 3 r ≡ 0 → byte 4 r ≡ 0 →
+    byte 5 r ≡ 0 → byte 6 r ≡ 0 → byte 7 r ≡ 0 → r ≡ c
+unfolding byte
+from-first r c fits p0 p1 p2 p3 p4 p5 p6 p7 = omega
+
+pub one-byte : (c r : ℕ) → c < 256 → r < 2 ^ 64 → ((j : ℕ) → j < 8 → byte j r ≡ xtimes (byte j c)) → r ≡ xtimes c
+one-byte c r small fits each =
+    let up : (j : ℕ) → 0 < j → j < 8 → byte j r ≡ 0 = λ j some below.
+      each j below ∙ ap xtimes (byte-none c j small some below) ∙ xtimes-zero in
+      from-first r (xtimes c) fits (each 0 omega ∙ ap xtimes (byte-first c small)) (up 1 omega omega) (up 2 omega omega)
+        (up 3 omega omega) (up 4 omega omega) (up 5 omega omega) (up 6 omega omega) (up 7 omega omega)
+
+pub constant : (c : ℕ) → c < 256 → bytes4 c ≡ [ c, 0, 0, 0 ]
+unfolding byte
+constant c small = same4 omega omega omega omega
+
+pub turn-start : (n : ℕ) → Size n → turn n n ≡ 0
+turn-start n = sized (λ n. turn n n ≡ 0) omega omega omega n
+
+pub sizes : (nk n : ℕ) → (nk ≡ 4) ⊎ ((nk ≡ 6) ⊎ (nk ≡ 8)) → n ≡ nk / 2 → Size n × (nk ≡ 2 * n)
+sizes nk n size is =
+    elim size [
+      | inl p ↦ (inl omega, omega)
+      | inr (inl p) ↦ (inr (inl omega), omega)
+      | inr (inr p) ↦ (inr (inr omega), omega)
+    ]

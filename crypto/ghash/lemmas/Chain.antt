@@ -1,0 +1,42 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Lemmas on padding, and on the hash of one text after another.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
+from Rattle.core.specs.Numbers.Bits use of_big_endian
+from Rattle.ghash.specs.Nist use blocks, chain, pad, times
+from native.List use
+    drop, drop-append_of_le, length, length-append, length-drop, length-replicate, replicate, take, take-append_of_le
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, ◌∙◌, ◌≡◌
+
+-- ---- Padding
+
+pub pad-length : (X : List ℕ) → length (pad X) ≡ 16 * blocks X
+pad-length X = omega (length-append X (replicate (16 * blocks X - length X) 0), length-replicate _ _)
+
+-- Whole blocks need no zeros.
+pub pad-whole : (X : List ℕ) → length X % 16 ≡ 0 → pad X ≡ X
+unfolding replicate
+pad-whole X whole = ap (λ n. X ++ replicate n 0) {y = 0} (omega whole) ∙ append-nil X
+
+-- The zeros of X are those of what follows its first m blocks.
+pub pad-more : (first rest : List ℕ) (m : ℕ) → length first ≡ 16 * m → pad (first ++ rest) ≡ first ++ pad rest
+pad-more first rest m size =
+    append_assoc first rest _
+    ∙ ap (λ n. first ++ (rest ++ replicate n 0)) (omega (size, length-append first rest))
+
+-- ---- One text after another
+
+pub chain-append : (H Y m n : ℕ) (A B : List ℕ) → length A ≡ 16 * m →
+    chain H Y (m + n) (A ++ B) ≡ chain H (chain H Y m A) n B
+unfolding chain
+chain-append H Y zero n [] B size = ap (λ k. chain H Y k B) {x = 0 + n} {y = n} omega
+chain-append H Y zero n (a ∷ A) B size = absurd (omega size)
+chain-append H Y (suc m) n A B size =
+    ap (λ k. chain H Y k (A ++ B)) {x = suc m + n} {y = suc (m + n)} omega
+    ∙ ap₂ (λ first rest. chain H (times (bit_xor Y (of_big_endian first)) H) (m + n) rest)
+        (take-append_of_le 16 A B (omega size)) (drop-append_of_le 16 A B (omega size))
+    ∙ chain-append H (times (bit_xor Y (of_big_endian (take 16 A))) H) m n (drop 16 A) B
+        (omega (length-drop 16 A, size))

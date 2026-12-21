@@ -1,0 +1,240 @@
+-- Copyright 2026 The openssl-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Bits of bytes, and what an operation on vectors does to them.
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.aes_core.specs.Fips use xtimes
+from Rattle.aes_core.specs.Lemmas.Tables use all_below, each_below
+from Rattle.aes_sixteen.specs.Layout use
+    bit, even_pairs, evens, high_halves, low_halves, number, odd_pairs, odds, xor
+from native.Bits use digit_laws, test_bit, test_bit-bit_and, test_bit-bit_xor, test_bit-two-pow-sub-one
+from native.Bool use eqb
+from native.List use get_or, length, replicate
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.List use List, [], zip_with, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Whatever holds for both values of 8 bits, one after the other
+
+abbrev pub both : (Bool → Bool) → Bool
+both f = f false && f true
+
+split : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+split true true is = (refl, refl)
+split true false is = absurd (cc only is)
+split false b is = absurd (cc only is)
+
+pub of_both : (f : Bool → Bool) → both f ≡ true → (b : Bool) → f b ≡ true
+of_both f is true = (split (f false) (f true) is).1
+of_both f is false = (split (f false) (f true) is).0
+
+abbrev all2 : (Bool → Bool → Bool) → Bool
+all2 f = both (λ a. both (f a))
+
+of_all2 : (f : Bool → Bool → Bool) → all2 f ≡ true → (a b : Bool) → f a b ≡ true
+of_all2 f is a b = of_both (f a) (of_both (λ a. both (f a)) is a) b
+
+abbrev all4 : (Bool → Bool → Bool → Bool → Bool) → Bool
+all4 f = all2 (λ a b. all2 (f a b))
+
+of_all4 : (f : Bool → Bool → Bool → Bool → Bool) → all4 f ≡ true → (a b c d : Bool) → f a b c d ≡ true
+of_all4 f is a b = of_all2 (f a b) (of_all2 (λ a b. all2 (f a b)) is a b)
+
+abbrev Test8 : Type 0
+Test8 = (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → Bool
+
+abbrev pub all8 : Test8 → Bool
+all8 f = all4 (λ a b c d. all4 (f a b c d))
+
+pub of_all8 : (f : Test8) → all8 f ≡ true → (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → f b0 b1 b2 b3 b4 b5 b6 b7 ≡ true
+of_all8 f is a b c d = of_all4 (f a b c d) (of_all4 (λ a b c d. all4 (f a b c d)) is a b c d)
+
+-- ---- Bytes as sums of bits
+
+all-values : all_below 256 (λ v.
+      number (test_bit v 0) (test_bit v 1) (test_bit v 2) (test_bit v 3) (test_bit v 4) (test_bit v 5) (test_bit v 6)
+        (test_bit v 7))
+      (λ v. v)
+    ≡ true
+unfolding all_below test_bit
+all-values = refl
+
+pub value : (x : List ℕ) (p : ℕ) → get_or x p 0 < 256 →
+    number (bit x 0 p) (bit x 1 p) (bit x 2 p) (bit x 3 p) (bit x 4 p) (bit x 5 p) (bit x 6 p) (bit x 7 p)
+      ≡ get_or x p 0
+unfolding bit
+value x p small =
+    each_below 256
+      (λ v.
+        number (test_bit v 0) (test_bit v 1) (test_bit v 2) (test_bit v 3) (test_bit v 4) (test_bit v 5)
+          (test_bit v 6) (test_bit v 7))
+      (λ v. v) all-values (get_or x p 0) small
+
+abbrev sum-right : Bool → Bool → Bool → Bool → Bool → Bool → Bool → Bool → Test8
+sum-right a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 =
+    eqb (number (xor a0 b0) (xor a1 b1) (xor a2 b2) (xor a3 b3) (xor a4 b4) (xor a5 b5) (xor a6 b6) (xor a7 b7))
+      (bit_xor (number a0 a1 a2 a3 a4 a5 a6 a7) (number b0 b1 b2 b3 b4 b5 b6 b7))
+
+abbrev sums-right : Test8
+sums-right a0 a1 a2 a3 a4 a5 a6 a7 = all8 (sum-right a0 a1 a2 a3 a4 a5 a6 a7)
+
+all-sums : all8 sums-right ≡ true
+all-sums = refl
+
+pub number-xor : (a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 : Bool) →
+    number (xor a0 b0) (xor a1 b1) (xor a2 b2) (xor a3 b3) (xor a4 b4) (xor a5 b5) (xor a6 b6) (xor a7 b7)
+      ≡ bit_xor (number a0 a1 a2 a3 a4 a5 a6 a7) (number b0 b1 b2 b3 b4 b5 b6 b7)
+number-xor a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 =
+    let each : sums-right a0 a1 a2 a3 a4 a5 a6 a7 ≡ true = of_all8 sums-right all-sums a0 a1 a2 a3 a4 a5 a6 a7 in
+      grind only (of_all8 (sum-right a0 a1 a2 a3 a4 a5 a6 a7) each b0 b1 b2 b3 b4 b5 b6 b7)
+
+abbrev double-right : Test8
+double-right b0 b1 b2 b3 b4 b5 b6 b7 =
+    eqb (number b7 (xor b0 b7) b1 (xor b2 b7) (xor b3 b7) b4 b5 b6) (xtimes (number b0 b1 b2 b3 b4 b5 b6 b7))
+
+all-doubles : all8 double-right ≡ true
+unfolding xtimes
+all-doubles = refl
+
+pub number-double : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) →
+    number b7 (xor b0 b7) b1 (xor b2 b7) (xor b3 b7) b4 b5 b6 ≡ xtimes (number b0 b1 b2 b3 b4 b5 b6 b7)
+number-double b0 b1 b2 b3 b4 b5 b6 b7 = grind only (of_all8 double-right all-doubles b0 b1 b2 b3 b4 b5 b6 b7)
+
+-- ---- One lane
+
+lane_of_zip : (f : ℕ → ℕ → ℕ) (nothing : f 0 0 ≡ 0) (xs ys : List ℕ) (k : ℕ) → length xs ≡ length ys →
+    get_or (zip_with f xs ys) k 0 ≡ f (get_or xs k 0) (get_or ys k 0)
+unfolding zip_with
+lane_of_zip f nothing [] [] k same = sym nothing
+lane_of_zip f nothing [] (y ∷ ys) k same = absurd omega
+lane_of_zip f nothing (x ∷ xs) [] k same = absurd omega
+lane_of_zip f nothing (x ∷ xs) (y ∷ ys) zero same = refl
+lane_of_zip f nothing (x ∷ xs) (y ∷ ys) (suc k) same = lane_of_zip f nothing xs ys k omega
+
+-- The same when each lane of the second vector is `y`
+lane_of_splat : (f : ℕ → ℕ → ℕ) (y : ℕ) (nothing : f 0 y ≡ 0) (xs : List ℕ) (count k : ℕ) → length xs ≡ count →
+    get_or (zip_with f xs (replicate count y)) k 0 ≡ f (get_or xs k 0) y
+unfolding replicate zip_with
+lane_of_splat f y nothing [] zero k same = sym nothing
+lane_of_splat f y nothing [] (suc count) k same = absurd omega
+lane_of_splat f y nothing (x ∷ xs) zero k same = absurd omega
+lane_of_splat f y nothing (x ∷ xs) (suc count) zero same = refl
+lane_of_splat f y nothing (x ∷ xs) (suc count) (suc k) same = lane_of_splat f y nothing xs count k omega
+
+splat_at : (count x k : ℕ) → k < count → get_or (replicate count x) k 0 ≡ x
+unfolding replicate
+splat_at zero x k below = absurd omega
+splat_at (suc count) x zero below = refl
+splat_at (suc count) x (suc k) below = splat_at count x k omega
+
+pub bit-xor : (a b x : List ℕ) (r p : ℕ) → length a ≡ 32 → length b ≡ 32 → x ≡ zip_with bit_xor a b →
+    bit x r p ≡ xor (bit a r p) (bit b r p)
+unfolding bit
+bit-xor a b x r p in_a in_b is =
+    ap (λ l. test_bit (get_or l p 0) r) is
+    ∙ ap (λ v. test_bit v r) (lane_of_zip bit_xor refl a b p (in_a ∙ sym in_b))
+    ∙ test_bit-bit_xor (get_or a p 0) (get_or b p 0) r
+
+pub bit-and : (a b x : List ℕ) (r p : ℕ) → length a ≡ 32 → length b ≡ 32 → x ≡ zip_with bit_and a b →
+    bit x r p ≡ (bit a r p && bit b r p)
+unfolding bit
+bit-and a b x r p in_a in_b is =
+    ap (λ l. test_bit (get_or l p 0) r) is
+    ∙ ap (λ v. test_bit v r) (lane_of_zip bit_and refl a b p (in_a ∙ sym in_b))
+    ∙ test_bit-bit_and (get_or a p 0) (get_or b p 0) r
+
+-- The other bits of a byte whose last operation was a sum with 0xff
+pub bit-not : (a ones x : List ℕ) (r p : ℕ) → length a ≡ 32 → r < 8 → p < 32 → ones ≡ replicate 32 0xff →
+    length ones ≡ 32 → x ≡ zip_with bit_xor a ones → bit x r p ≡ not (bit a r p)
+unfolding bit
+bit-not a ones x r p in_a in_byte in_x all in_ones is =
+    bit-xor a ones x r p in_a in_ones is
+    ∙ ap (λ v. xor (test_bit (get_or a p 0) r) (test_bit v r)) (ap (λ l. get_or l p 0) all ∙ splat_at 32 0xff p in_x)
+    ∙ set_bit r in_byte (test_bit (get_or a p 0) r)
+  where
+    set_bit : (r : ℕ) → r < 8 → (b : Bool) → xor b (test_bit 0xff r) ≡ not b
+    set_bit r in_byte b = grind (test_bit-two-pow-sub-one 8 r)
+
+-- ---- The three swaps, in one lane
+
+abbrev pub eight : ℕ → List Bool
+eight v =
+    [ test_bit v 0, test_bit v 1, test_bit v 2, test_bit v 3, test_bit v 4, test_bit v 5, test_bit v 6, test_bit v 7 ]
+
+abbrev pub moved : (n mask x y : ℕ) → ℕ
+moved n mask x y = bit_and (bit_xor (x / 2 ^ n) y) mask
+
+abbrev pub in_first : (n mask x y : ℕ) → ℕ
+in_first n mask x y = bit_xor x (moved n mask x y * 2 ^ n % 2 ^ 8)
+
+abbrev pub in_second : (n mask x y : ℕ) → ℕ
+in_second n mask x y = bit_xor y (moved n mask x y)
+
+same8 : {a b c d e f g h a' b' c' d' e' f' g' h' : Bool} → a ≡ a' → b ≡ b' → c ≡ c' → d ≡ d' → e ≡ e' → f ≡ f' →
+    g ≡ g' → h ≡ h' → [ a, b, c, d, e, f, g, h ] ≡ [ a', b', c', d', e', f', g', h' ]
+same8 p0 p1 p2 p3 p4 p5 p6 p7 i = [ p0 i, p1 i, p2 i, p3 i, p4 i, p5 i, p6 i, p7 i ]
+
+ruleset digit = (digit_laws)
+
+pub first1 : (x y : ℕ) → eight (in_first 1 0x55 x y) ≡ evens (eight x) (eight y)
+first1 x y =
+    same8 (grind digit) (grind digit) (grind digit) (grind digit) (grind digit) (grind digit) (grind digit)
+      (grind digit)
+
+pub second1 : (x y : ℕ) → eight (in_second 1 0x55 x y) ≡ odds (eight x) (eight y)
+second1 x y =
+    same8 (grind digit) (grind digit) (grind digit) (grind digit) (grind digit) (grind digit) (grind digit)
+      (grind digit)
+
+pub first2 : (x y : ℕ) → eight (in_first 2 0x33 x y) ≡ even_pairs (eight x) (eight y)
+first2 x y =
+    same8 (grind digit) (grind digit) (grind digit) (grind digit) (grind digit) (grind digit) (grind digit)
+      (grind digit)
+
+pub second2 : (x y : ℕ) → eight (in_second 2 0x33 x y) ≡ odd_pairs (eight x) (eight y)
+second2 x y =
+    same8 (grind digit) (grind digit) (grind digit) (grind digit) (grind digit) (grind digit) (grind digit)
+      (grind digit)
+
+pub first4 : (x y : ℕ) → eight (in_first 4 0x0f x y) ≡ low_halves (eight x) (eight y)
+first4 x y =
+    same8 (grind digit) (grind digit) (grind digit) (grind digit) (grind digit) (grind digit) (grind digit)
+      (grind digit)
+
+pub second4 : (x y : ℕ) → eight (in_second 4 0x0f x y) ≡ high_halves (eight x) (eight y)
+second4 x y =
+    same8 (grind digit) (grind digit) (grind digit) (grind digit) (grind digit) (grind digit) (grind digit)
+      (grind digit)
+
+-- The same for vectors, as the code goes: a shift, a sum, a mask, a shift back and two sums
+
+abbrev pub shl : ℕ → ℕ → ℕ
+shl x y = x * 2 ^ (y % 8) % 2 ^ 8
+
+abbrev pub shr : ℕ → ℕ → ℕ
+shr x y = x / 2 ^ (y % 8)
+
+pub swapped : (n mask : ℕ) → n < 8 → shr 0 n ≡ 0 → bit_and 0 mask ≡ 0 → shl 0 n ≡ 0 →
+    (a b x y t z first second : List ℕ) →
+    length a ≡ 32 → length b ≡ 32 → length x ≡ 32 → length y ≡ 32 → length t ≡ 32 → length z ≡ 32 →
+    x ≡ zip_with shr a (replicate 32 n) → y ≡ zip_with bit_xor x b → t ≡ zip_with bit_and y (replicate 32 mask) →
+    z ≡ zip_with shl t (replicate 32 n) → first ≡ zip_with bit_xor a z → second ≡ zip_with bit_xor b t →
+    (p : ℕ) →
+    (get_or first p 0 ≡ in_first n mask (get_or a p 0) (get_or b p 0))
+    × (get_or second p 0 ≡ in_second n mask (get_or a p 0) (get_or b p 0))
+swapped n mask small right0 mask0 left0 a b x y t z first second in_a in_b in_x in_y in_t in_z is_x is_y is_t is_z is_1
+    is_2 p =
+    let own : n % 8 ≡ n = omega in
+    let at : List ℕ → ℕ = λ l. get_or l p 0 in
+    let at_x : at x ≡ at a / 2 ^ n =
+      ap at is_x ∙ lane_of_splat shr n right0 a 32 p in_a ∙ ap (λ m. at a / 2 ^ m) own in
+    let at_y : at y ≡ bit_xor (at a / 2 ^ n) (at b) =
+      ap at is_y ∙ lane_of_zip bit_xor refl x b p (in_x ∙ sym in_b) ∙ ap (λ v. bit_xor v (at b)) at_x in
+    let at_t : at t ≡ moved n mask (at a) (at b) =
+      ap at is_t ∙ lane_of_splat bit_and mask mask0 y 32 p in_y ∙ ap (λ v. bit_and v mask) at_y in
+    let at_z : at z ≡ moved n mask (at a) (at b) * 2 ^ n % 2 ^ 8 =
+      ap at is_z ∙ lane_of_splat shl n left0 t 32 p in_t
+      ∙ (λ i. at_t i * 2 ^ own i % 2 ^ 8) in
+      (ap at is_1 ∙ lane_of_zip bit_xor refl a z p (in_a ∙ sym in_z) ∙ ap (bit_xor (at a)) at_z,
+        ap at is_2 ∙ lane_of_zip bit_xor refl b t p (in_b ∙ sym in_t) ∙ ap (bit_xor (at b)) at_t)

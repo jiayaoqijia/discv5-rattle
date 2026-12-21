@@ -1,0 +1,90 @@
+// Copyright The OpenSSL Project Authors. All Rights Reserved.
+// Licensed under the Apache License 2.0 (the "License").
+// Modified for Rattle in 2026. The changes are under GPL-3.0-only.
+
+//! AES-128, AES-192 and AES-256 on one block, proved to compute what FIPS 197 defines.
+//!
+//! This is the OPENSSL_AES_CONST_TIME half of crypto/aes/aes_core.c. `specs/Fips.antt` is the standard, in AnTT.
+//! Nothing here panics, and everything ends. No table is indexed by key or data, and no branch in this source depends
+//! on them. Nothing is proved or measured about timing, and a compiler may add such branches.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod bytes;
+mod key;
+mod rounds;
+
+pub const AES_MAXNR: usize = 14;
+pub const AES_BLOCK_SIZE: usize = 16;
+
+/// An expanded key. Both directions use the same one.
+#[derive(Clone, Copy)]
+pub struct AES_KEY {
+    pub rd_key: [u64; 30],
+    pub rounds: usize,
+    ghost enough: { rounds ≤ 14 },
+}
+
+impl AES_KEY {
+    pub fn new() -> AES_KEY {
+        AES_KEY { rd_key: [0; 30], rounds: 0 }
+    }
+}
+
+/// Expands `userKey`. Returns 0, or -2 if `bits` is not the size of an AES key or `userKey` does not have that many
+/// bits.
+pub fn AES_set_encrypt_key(userKey: &[u8], bits: usize, key: &mut AES_KEY) -> i32
+    ensures good {
+        (bits ≡ 128) ⊎ (bits ≡ 192) ⊎ (bits ≡ 256) → bits ≡ 8 * length userKey.now →
+          (result ≡ pos 0) × specs.Holds userKey.now key.new.rd_key key.new.rounds
+    }
+    ensures no_size {
+        bits ≢ 128 → bits ≢ 192 → bits ≢ 256 → (result ≡ pos 0 -ℤ pos 2) × (key.new ≡ key.old)
+    }
+    ensures no_match { bits ≢ 8 * length userKey.now → (result ≡ pos 0 -ℤ pos 2) × (key.new ≡ key.old) }
+{
+    if bits != 128 && bits != 192 && bits != 256 {
+        return -2;
+    }
+    if userKey.len() != bits / 8 {
+        return -2;
+    }
+    let nr = bits / 32 + 6;
+    let mut rd_key = [0; 30];
+    key::KeyExpansion(userKey, &mut rd_key, nr, bits / 32);
+    *key = AES_KEY { rd_key: rd_key, rounds: nr };
+    0
+}
+
+/// The same schedule, since `AES_decrypt` reads it from the end.
+pub fn AES_set_decrypt_key(userKey: &[u8], bits: usize, key: &mut AES_KEY) -> i32
+    ensures good {
+        (bits ≡ 128) ⊎ (bits ≡ 192) ⊎ (bits ≡ 256) → bits ≡ 8 * length userKey.now →
+          (result ≡ pos 0) × specs.Holds userKey.now key.new.rd_key key.new.rounds
+    }
+    ensures no_size {
+        bits ≢ 128 → bits ≢ 192 → bits ≢ 256 → (result ≡ pos 0 -ℤ pos 2) × (key.new ≡ key.old)
+    }
+    ensures no_match { bits ≢ 8 * length userKey.now → (result ≡ pos 0 -ℤ pos 2) × (key.new ≡ key.old) }
+{
+    AES_set_encrypt_key(userKey, bits, key)
+}
+
+/// Encrypts one block.
+pub fn AES_encrypt(inp: &[u8; 16], key: &AES_KEY) -> [u8; 16]
+    ensures { (k : List ℕ) → specs.Holds k key.now.rd_key key.now.rounds → result ≡ specs.encrypt k inp.now }
+{
+    rounds::Cipher(inp, &key.rd_key, key.rounds)
+}
+
+/// Decrypts one block. What `AES_encrypt` made of a block p comes back as p.
+pub fn AES_decrypt(inp: &[u8; 16], key: &AES_KEY) -> [u8; 16]
+    ensures value { (k : List ℕ) → specs.Holds k key.now.rd_key key.now.rounds → result ≡ specs.decrypt k inp.now }
+    ensures undoes {
+        (k p : List ℕ) → specs.Holds k key.now.rd_key key.now.rounds → specs.Block p → inp.now ≡ specs.encrypt k p →
+          result ≡ p
+    }
+{
+    rounds::InvCipher(inp, &key.rd_key, key.rounds)
+}
