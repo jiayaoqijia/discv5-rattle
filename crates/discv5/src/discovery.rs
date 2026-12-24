@@ -21,6 +21,8 @@ const MOST_RECORDS: usize = 16;
 const PER_MESSAGE: usize = 3;
 /// How many distances are read of a request. There are no more.
 const MOST_DISTANCES: usize = 257;
+/// How many records are kept whose signatures were checked.
+const CHECKED: usize = 64;
 /// Ports up to this one are for other services, and nobody should be able to have us
 /// send packets to those.
 const LOWEST_PORT: u16 = 1024;
@@ -92,6 +94,11 @@ pub struct Discovery {
     /// Whether the next refresh looks for the local node.
     is_self_next: bool,
     found: Vec<Found>,
+    /// Records of answers whose signatures were checked lately. Nodes answer with the
+    /// same records again and again, and the same bytes are the same record.
+    checked: Vec<Record>,
+    /// Where the next record goes once there are `CHECKED`.
+    next_checked: usize,
 }
 
 /// Where a node can be reached, if it can.
@@ -134,6 +141,8 @@ impl Discovery {
             refresh_at: 0,
             is_self_next: true,
             found: Vec::new(),
+            checked: Vec::new(),
+            next_checked: 0,
         }
     }
 
@@ -537,14 +546,14 @@ impl Discovery {
     /// The records of an answer that are signed, asked for, and of nodes at an address
     /// that the answering node may name.
     fn read_records(
-        &self,
+        &mut self,
         peer: &Peer,
         distances: &[u64],
         records: &[Vec<u8>],
     ) -> Vec<(Record, Endpoint)> {
         let mut out: Vec<(Record, Endpoint)> = Vec::new();
         for bytes in records.iter().take(MOST_RECORDS) {
-            let Ok(record) = Record::decode(bytes) else {
+            let Some(record) = self.decode(bytes) else {
                 continue;
             };
             let id = *record.id();
@@ -571,6 +580,24 @@ impl Discovery {
             }
         }
         out
+    }
+
+    /// The record that these bytes are, if it is signed. The signature is checked only
+    /// if the same bytes didn't come lately.
+    fn decode(&mut self, bytes: &[u8]) -> Option<Record> {
+        for record in &self.checked {
+            if record.encoding() == bytes {
+                return Some(record.clone());
+            }
+        }
+        let record = Record::decode(bytes).ok()?;
+        if self.checked.len() < CHECKED {
+            self.checked.push(record.clone());
+        } else if let Some(place) = self.checked.get_mut(self.next_checked) {
+            *place = record.clone();
+        }
+        self.next_checked = self.next_checked.saturating_add(1) % CHECKED;
+        Some(record)
     }
 
     fn failed(&mut self, now: u64, call: u64, peer: &Peer) {
