@@ -207,17 +207,49 @@ fn add_key(q: &mut Planes, key: &Planes) {
     }
 }
 
+/// Puts the four bytes through the S-box. Only the first block of the batch is used,
+/// whose byte `i` has the bits `8 i` of the planes.
 fn substitute_word(word: [u8; 4]) -> [u8; 4] {
-    let mut bytes = [0u8; BATCH];
+    let mut planes = [0u128; 8];
     let mut i = 0;
     while i < 4 {
-        bytes[i] = word[i];
+        let mut bit = 0;
+        while bit < 8 {
+            planes[bit] |= ((word[i] >> bit & 1) as u128) << (8 * i);
+            bit += 1;
+        }
         i += 1;
     }
-    let mut planes = to_planes(&bytes);
     substitute(&mut planes);
-    let bytes = from_planes(&planes);
-    [bytes[0], bytes[1], bytes[2], bytes[3]]
+    let mut out = [0u8; 4];
+    let mut j = 0;
+    while j < 4 {
+        let mut bit = 0;
+        while bit < 8 {
+            out[j] |= ((planes[bit] >> (8 * j) & 1) as u8) << bit;
+            bit += 1;
+        }
+        j += 1;
+    }
+    out
+}
+
+/// The planes of a batch whose eight blocks are all this one: byte `j` has the bits
+/// `8 j` to `8 j + 7`, which are all the same.
+fn spread(block: &[u8; BLOCK]) -> Planes {
+    let mut out = [0u128; 8];
+    let mut j = 0;
+    while j < 16 {
+        let mut bit = 0;
+        while bit < 8 {
+            // A mask in place of a branch, since keys are secret.
+            let all = 0u128.wrapping_sub((block[j] >> bit & 1) as u128) & 0xff;
+            out[bit] |= all << (8 * j);
+            bit += 1;
+        }
+        j += 1;
+    }
+    out
 }
 
 /// The keys of the eleven rounds.
@@ -254,13 +286,13 @@ impl Aes {
         let mut keys = [[0u128; 8]; 11];
         let mut round = 0;
         while round < 11 {
-            let mut bytes = [0u8; BATCH];
+            let mut block = [0u8; BLOCK];
             let mut j = 0;
-            while j < 128 {
-                bytes[j] = words[4 * round + j % 16 / 4][j % 4];
+            while j < 16 {
+                block[j] = words[4 * round + j / 4][j % 4];
                 j += 1;
             }
-            keys[round] = to_planes(&bytes);
+            keys[round] = spread(&block);
             round += 1;
         }
         Aes { keys }
