@@ -6,7 +6,7 @@ Node discovery for Ethereum, proved never to panic or have undefined behavior: n
 Rust dialect of [Rattle](https://github.com/anthropics/rattle), a language whose compiler
 can prove the programs that it builds.
 
-It is made for [eth-cl-rattle](https://github.com/jiayaoqijia/eth-cl-rattle), but it needs
+It is made for [eth-cl-rattle](https://github.com/alt-research/eth-cl-rattle), but it needs
 nothing from there.
 
 > **Warning.** This is a research project that nobody has audited, and Rattle is a research
