@@ -9,7 +9,7 @@ what was learned from them. This page lists what else went into the repository.
 | Files | From | Changes |
 |---|---|---|
 | `crypto/`, all of it | [openssl-rattle](https://github.com/jiayaoqijia/openssl-rattle/tree/43cc3746b402e8f8d1c53a0adc402b763df2dcdb/crypto) at `43cc374` | None |
-| `crates/discv5_hashes/src/keccak.rs` | [eth-cl-rattle](https://github.com/jiayaoqijia/eth-cl-rattle/tree/662f654fcafd02ec31337723d4696c64a150d649/crates/hashes) at `662f654` | None |
+| `crates/discv5_hashes/src/keccak.rs` | [eth-cl-rattle](https://github.com/alt-research/eth-cl-rattle/tree/662f654fcafd02ec31337723d4696c64a150d649/crates/hashes) at `662f654` | None |
 | `crates/discv5_hashes/src/sha256.rs` | The same | Shortened, with HKDF added |
 | `crates/discv5_secp256k1` | eth-rattle, `crates/curves`, at `e963488` | Numbers of a fixed size, total, with verification, shared points and nonces by RFC 6979 added |
 | `crates/discv5_aes/src/portable.rs` | eth-rattle, `crates/p2p/src/aes.rs`, at `e963488` | GCM added |
