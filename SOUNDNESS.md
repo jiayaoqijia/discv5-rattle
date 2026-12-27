@@ -58,7 +58,7 @@ nothing proves that they can't.
   gives the same seed twice for one key would repeat nonces, which breaks AES-GCM.
 - Secrets aren't wiped from memory.
 - Ten nodes can move the address in the local record, if they are more than half of those that
-  voted. Give `--ip` to rule that out.
+  voted on one of its kind, IPv4 or IPv6. Give `--ip` to rule that out.
 
 | Limit | |
 |---|--:|
