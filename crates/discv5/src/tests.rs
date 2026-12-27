@@ -592,3 +592,48 @@ fn lookups_ask_the_closest_first() {
     assert_eq!(result, known);
     assert_eq!(id_at(&target, 0, &[1; 32]), target);
 }
+
+/// A node with both kinds of address learns each from the nodes that reach it at that
+/// one, however many more reach it at the other.
+#[test]
+fn each_address_has_its_own_votes() {
+    let seen4 = Endpoint {
+        address: Address::V4([10, 9, 9, 9]),
+        port: 4000,
+    };
+    let mut six = [0; 16];
+    six[..4].copy_from_slice(&[0x2a, 0x01, 0x04, 0xf8]);
+    six[15] = 9;
+    let seen6 = Endpoint {
+        address: Address::V6(six),
+        port: 4000,
+    };
+    let secret = [0x77; 32];
+    let record = signed(&secret, &endpoint(0));
+    let mut settings = settings(Vec::new());
+    settings.family = Family::Both;
+    let mut node = Discovery::new(&secret, &record, &[3; 32], settings);
+    // Thirty see it at one address, then twenty at the other. Like the first ones,
+    // these are in a private network, so that the table takes all of them.
+    for i in 1..=50u8 {
+        let (from, seen) = if i <= 30 {
+            (endpoint(i as usize), seen4)
+        } else {
+            let mut address = [0; 16];
+            address[0] = 0xfd;
+            address[15] = i;
+            let from = Endpoint {
+                address: Address::V6(address),
+                port: 9000,
+            };
+            (from, seen6)
+        };
+        let mut puppet = Puppet::new([i; 32], from);
+        puppet.call(&node, &seen, Ask::Ping);
+        puppet.exchange(i as u64, &mut node, &seen, &mut pong);
+        node.tick(i as u64);
+        puppet.exchange(i as u64, &mut node, &seen, &mut pong);
+    }
+    assert_eq!(node.record().endpoint4(), Some(seen4));
+    assert_eq!(node.record().endpoint6(), Some(seen6));
+}
