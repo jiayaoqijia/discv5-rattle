@@ -89,7 +89,10 @@ pub struct Discovery {
     /// The calls of `talk` that wait for an answer.
     talks: Vec<u64>,
     silent: Silent,
-    votes: Votes,
+    /// What others say of each address apart: a node with both can be told less often
+    /// of one, and the votes for one are no votes against the other.
+    votes4: Votes,
+    votes6: Votes,
     refresh_at: u64,
     /// Whether the next refresh looks for the local node.
     is_self_next: bool,
@@ -137,7 +140,8 @@ impl Discovery {
             queries: Vec::new(),
             talks: Vec::new(),
             silent: Silent::new(),
-            votes: Votes::new(),
+            votes4: Votes::new(),
+            votes6: Votes::new(),
             refresh_at: 0,
             is_self_next: true,
             found: Vec::new(),
@@ -624,7 +628,11 @@ impl Discovery {
         if !self.settings.may_move || endpoint.address.is_special() || endpoint.port == 0 {
             return;
         }
-        let Some(place) = self.votes.add(now, voter, endpoint) else {
+        let votes = match endpoint.address {
+            Address::V4(_) => &mut self.votes4,
+            Address::V6(_) => &mut self.votes6,
+        };
+        let Some(place) = votes.add(now, voter, endpoint) else {
             return;
         };
         let old = match place.address {
