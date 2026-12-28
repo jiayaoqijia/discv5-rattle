@@ -10,6 +10,8 @@ pub const FEWEST_BYTES: usize = 63;
 
 /// Behind a message is its tag.
 const TAG: usize = 16;
+/// The part of a header that all kinds have, behind the IV.
+const START: usize = 23;
 /// Where the record is in a handshake: after the ID, two lengths, the signature and
 /// the ephemeral key.
 const RECORD: usize = 32 + 2 + 64 + 33;
@@ -90,6 +92,15 @@ fn copy<const N: usize>(bytes: &[u8], at: usize) -> [u8; N] {
     out
 }
 
+/// The first bytes of a packet's header without their mask, or fewer if it has fewer. The
+/// IV isn't one of them.
+fn unmask(receiver: &NodeId, bytes: &[u8], length: usize) -> Vec<u8> {
+    let masked = bytes.get(16..).unwrap_or(&[]);
+    let mut plain = masked.get(..length).unwrap_or(masked).to_vec();
+    mask(&mask_key(receiver), &copy(bytes, 0), &mut plain);
+    plain
+}
+
 impl Packet {
     /// Reads a packet that came to the node `receiver`.
     pub fn decode(receiver: &NodeId, bytes: &[u8]) -> Result<Packet, PacketError> {
@@ -99,12 +110,9 @@ impl Packet {
         if bytes.len() > MOST_BYTES {
             return Err(PacketError::TooLong);
         }
-        let key = mask_key(receiver);
-        let iv: [u8; 16] = copy(bytes, 0);
-        // All of it, since the header's length isn't known yet. What isn't of the
-        // header is of no use then.
-        let mut plain = bytes.get(16..).unwrap_or(&[]).to_vec();
-        mask(&key, &iv, &mut plain);
+        // This part has the header's length in it. Most of a packet needn't be unmasked,
+        // and nothing more of one that isn't for this node.
+        let plain = unmask(receiver, bytes, START);
         if copy::<6>(&plain, 0) != *b"discv5" {
             return Err(PacketError::NotForUs);
         }
@@ -114,8 +122,9 @@ impl Packet {
         let [flag] = copy::<1>(&plain, 8);
         let nonce = copy(&plain, 9);
         let size = u16::from_be_bytes(copy(&plain, 21)) as usize;
-        let end = 23usize.saturating_add(size);
-        let (Some(header), Some(data)) = (plain.get(..end), plain.get(23..end)) else {
+        let end = START.saturating_add(size);
+        let plain = unmask(receiver, bytes, end);
+        let (Some(header), Some(data)) = (plain.get(..end), plain.get(START..end)) else {
             return Err(PacketError::WrongLength);
         };
         let sealed = bytes.get(end.saturating_add(16)..).unwrap_or(&[]).to_vec();
@@ -156,7 +165,7 @@ impl Packet {
         } else {
             return Err(PacketError::UnknownKind);
         };
-        let mut start = iv.to_vec();
+        let mut start = copy::<16>(bytes, 0).to_vec();
         start.extend_from_slice(header);
         Ok(Packet {
             nonce,
