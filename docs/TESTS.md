@@ -38,7 +38,7 @@ cargo test --release -p discv5 network -- --nocapture
 | Network | Found, of 320 |
 |---|--:|
 | 100 nodes, no loss | 318 |
-| 60 nodes, 10% loss, a third gone | 316 |
+| 60 nodes, 10% loss, a third gone | 315 |
 
 `a_new_record_is_known_soon` and `checks_are_few` have networks in which nodes change their
 records. In a longer run of the same, which is not among the tests, ten changes at different
@@ -54,6 +54,23 @@ many checks in an hour without changes. No packets were lost:
 
 Before December 29, 2026, every answer put off the next check. Then nobody in the three smaller
 networks had the new record after two hours, and with 24 nodes it took 341 seconds on average.
+
+What packets cost that others send without being asked, in milliseconds of each second, on one
+core of a Xeon at 2.2 GHz. Before the limits, 2,500 wrong handshakes in a second took all of it:
+
+```sh
+cargo test --release -p discv5 what_floods_cost -- --ignored --nocapture
+```
+
+| Packets | 2,500 in a second | Before | 20,000 in a second | Before |
+|---|--:|--:|--:|--:|
+| Handshakes with a wrong record | 4 | 359 | 14 | 2,796 |
+| Handshakes with a wrong signature | 4 | 659 | 14 | 5,467 |
+| Handshakes with a wrong message | 4 | 985 | 14 | 7,940 |
+| Queries in a session | 7 | 348 | 18 | 2,914 |
+| Long messages that can't be read | 3 | 131 | 14 | 1,081 |
+| The same from many addresses | 41 | 166 | 53 | 1,309 |
+| Handshakes with a wrong message from 120 addresses | 54 | 1,052 | 71 | 8,378 |
 
 ## The proved programs
 
