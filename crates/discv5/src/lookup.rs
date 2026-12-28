@@ -157,6 +157,15 @@ impl Lookup {
         false
     }
 
+    /// Notes that a node is asked again, with the call `next` in place of `call`.
+    pub fn moved(&mut self, call: u64, next: u64) {
+        for candidate in self.candidates.iter_mut() {
+            if candidate.state == State::Asked(call) {
+                candidate.state = State::Asked(next);
+            }
+        }
+    }
+
     pub fn is_done(&self) -> bool {
         for candidate in &self.candidates {
             if matches!(candidate.state, State::Asked(_)) {

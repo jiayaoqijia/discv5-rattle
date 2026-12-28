@@ -204,6 +204,14 @@ impl Record {
         Some(Endpoint { address, port })
     }
 
+    /// Whether the node says that it listens there.
+    pub fn has_endpoint(&self, endpoint: &Endpoint) -> bool {
+        match endpoint.address {
+            Address::V4(_) => self.endpoint4() == Some(*endpoint),
+            Address::V6(_) => self.endpoint6() == Some(*endpoint),
+        }
+    }
+
     /// The same content, to change it.
     pub fn to_builder(&self) -> Builder {
         Builder {
