@@ -34,6 +34,33 @@ fn signed(secret: &[u8; 32], endpoint: &Endpoint) -> Record {
     builder.sign(secret, &[1; 32]).unwrap()
 }
 
+/// The other endpoint of a node that has two.
+fn endpoint6(number: usize) -> Endpoint {
+    let mut address = [0; 16];
+    address[0] = 0xfd;
+    address[14] = (number / 250) as u8;
+    address[15] = (number % 250) as u8 + 1;
+    Endpoint {
+        address: Address::V6(address),
+        port: 9000,
+    }
+}
+
+/// Which node has this endpoint.
+fn number_of(endpoint: &Endpoint) -> usize {
+    let (high, low) = match endpoint.address {
+        Address::V4([_, _, high, low]) => (high, low),
+        Address::V6([.., high, low]) => (high, low),
+    };
+    high as usize * 250 + low as usize - 1
+}
+
+fn signed_with_both(secret: &[u8; 32], number: usize) -> Record {
+    let mut builder = signed(secret, &endpoint(number)).to_builder();
+    builder.set_endpoint(&endpoint6(number));
+    builder.sign(secret, &[1; 32]).unwrap()
+}
+
 fn settings(bootnodes: Vec<Record>) -> Settings {
     Settings {
         family: Family::V4,
@@ -48,8 +75,10 @@ struct Network {
     nodes: Vec<Discovery>,
     found: Vec<Vec<Found>>,
     is_up: Vec<bool>,
-    /// Packets on their way, with the time, the sender, and the receiver.
-    packets: Vec<(u64, usize, usize, Vec<u8>)>,
+    /// Endpoints from and to which nothing gets.
+    dead: Vec<Endpoint>,
+    /// Packets on their way, with the endpoint of the sender, and the receiver.
+    packets: Vec<(Endpoint, usize, Vec<u8>)>,
     noise: Noise,
     /// How many packets of 100 are lost.
     loss: u64,
@@ -62,18 +91,27 @@ struct Network {
 impl Network {
     /// All nodes only know the first one.
     fn new(count: usize, loss: u64) -> Network {
+        Network::with(count, loss, Family::V4)
+    }
+
+    fn with(count: usize, loss: u64, family: Family) -> Network {
         let mut noise = Noise(count as u64);
         let mut nodes: Vec<Discovery> = Vec::new();
         for i in 0..count {
             let secret = noise.bytes();
-            let record = signed(&secret, &endpoint(i));
+            let record = match family {
+                Family::Both => signed_with_both(&secret, i),
+                _ => signed(&secret, &endpoint(i)),
+            };
             let bootnodes = nodes.first().map(|node| node.record().clone());
-            let settings = settings(bootnodes.into_iter().collect());
+            let mut settings = settings(bootnodes.into_iter().collect());
+            settings.family = family;
             nodes.push(Discovery::new(&secret, &record, &noise.bytes(), settings));
         }
         Network {
             found: vec![Vec::new(); count],
             is_up: vec![true; count],
+            dead: Vec::new(),
             nodes,
             packets: Vec::new(),
             noise,
@@ -89,9 +127,9 @@ impl Network {
         while self.now < end {
             self.now += 20;
             let now = self.now;
-            for (_, from, to, packet) in std::mem::take(&mut self.packets) {
+            for (from, to, packet) in std::mem::take(&mut self.packets) {
                 if self.is_up[to] {
-                    self.nodes[to].receive(now, &endpoint(from), &packet);
+                    self.nodes[to].receive(now, &from, &packet);
                 }
             }
             for i in 0..self.nodes.len() {
@@ -101,17 +139,21 @@ impl Network {
                 if now % 100 == 0 {
                     self.nodes[i].tick(now);
                 }
-                for (to, packet) in self.nodes[i].take_packets() {
-                    let Address::V4([_, _, high, low]) = to.address else {
-                        panic!("an IPv6 address");
+                for (place, packet) in self.nodes[i].take_packets() {
+                    let from = match place.address {
+                        Address::V4(_) => endpoint(i),
+                        Address::V6(_) => endpoint6(i),
                     };
                     self.sent += 1;
-                    let to = high as usize * 250 + low as usize - 1;
+                    let to = number_of(&place);
                     if i == 0 && !self.is_up[to] {
                         self.to_gone[to] += 1;
                     }
+                    if self.dead.contains(&from) || self.dead.contains(&place) {
+                        continue;
+                    }
                     if self.noise.next() % 100 >= self.loss {
-                        self.packets.push((now, i, to, packet));
+                        self.packets.push((from, to, packet));
                     }
                 }
                 let found = self.nodes[i].take_found();
@@ -636,4 +678,392 @@ fn each_address_has_its_own_votes() {
     }
     assert_eq!(node.record().endpoint4(), Some(seen4));
     assert_eq!(node.record().endpoint6(), Some(seen6));
+}
+
+/// How many of the others have the newest record of this node in their tables.
+fn have_newest(network: &Network, number: usize) -> usize {
+    let record = network.nodes[number].record();
+    let mut count = 0;
+    for (i, node) in network.nodes.iter().enumerate() {
+        if i != number {
+            let known = node.table().get(record.id());
+            count += known.is_some_and(|known| known.record == *record) as usize;
+        }
+    }
+    count
+}
+
+/// Changes a node's record. Says how long it takes until all who know the node have that,
+/// and gives up after `most` milliseconds.
+fn time_until_known(network: &mut Network, number: usize, most: u64) -> Option<u64> {
+    let known = have_newest(network, number);
+    let mut builder = network.nodes[number].record().to_builder();
+    builder.set_number(b"test", network.now);
+    assert!(network.nodes[number].change_record(&builder));
+    assert_eq!(have_newest(network, number), 0);
+    let start = network.now;
+    while have_newest(network, number) < known {
+        if network.now >= start + most {
+            return None;
+        }
+        network.run(100);
+    }
+    Some(network.now - start)
+}
+
+/// A node that changes its record tells all others with its next checks, also in a small
+/// network, where they answer other questions all the time.
+#[test]
+fn a_new_record_is_known_soon() {
+    for count in [2, 5, 12, 24] {
+        let mut network = Network::new(count, 0);
+        network.run(120_000);
+        // The first node, which all others ask, and the last one.
+        for number in [0, count - 1] {
+            let known = have_newest(&network, number);
+            assert!(known + 1 == count || count == 24 && known >= 20, "{known}");
+            // Ten seconds between two checks, and the time for the packets.
+            let time = time_until_known(&mut network, number, 11_000);
+            println!("{count} nodes, {known} know it: {time:?} ms");
+            assert!(time.is_some(), "node {number} of {count}");
+        }
+    }
+}
+
+/// How many checks all nodes send in this time.
+fn count_checks(network: &mut Network, time: u64) -> usize {
+    let mut count = 0;
+    let end = network.now + time;
+    while network.now < end {
+        let start = network.now;
+        network.run(100);
+        for node in &network.nodes {
+            for other in &network.nodes {
+                let known = node.table().get(other.record().id());
+                count += known.is_some_and(|known| known.checked_at > start) as usize;
+            }
+        }
+    }
+    count
+}
+
+#[test]
+fn checks_are_few() {
+    for count in [2, 5] {
+        let mut network = Network::new(count, 0);
+        network.run(700_000);
+        // One in five minutes, each way.
+        let pairs = count * (count - 1);
+        assert_eq!(count_checks(&mut network, 1_200_000), 4 * pairs);
+        // A record that changes all the time brings one in ten seconds, from its node.
+        let mut checks = 0;
+        for i in 0..60 {
+            let mut builder = network.nodes[0].record().to_builder();
+            builder.set_number(b"test", i);
+            assert!(network.nodes[0].change_record(&builder));
+            checks += count_checks(&mut network, 1000);
+        }
+        let others = count - 1;
+        assert!(
+            (5 * others..=7 * others + pairs).contains(&checks),
+            "{checks}"
+        );
+    }
+}
+
+/// A node is known by whichever of its endpoints it calls from, but by no other.
+#[test]
+fn a_call_from_either_endpoint() {
+    let elsewhere = Endpoint {
+        address: endpoint(1).address,
+        port: 9001,
+    };
+    for (family, from, is_known) in [
+        (Family::Both, endpoint(1), true),
+        (Family::Both, endpoint6(1), true),
+        (Family::Both, endpoint(2), false),
+        (Family::Both, endpoint6(2), false),
+        (Family::Both, elsewhere, false),
+        (Family::V4, endpoint(1), true),
+        (Family::V6, endpoint6(1), true),
+        // What the caller's socket can't reach is no use.
+        (Family::V4, endpoint6(1), false),
+        (Family::V6, endpoint(1), false),
+    ] {
+        let secret = [0x77; 32];
+        let mut settings = settings(Vec::new());
+        settings.family = family;
+        let mut node = Discovery::new(&secret, &signed_with_both(&secret, 0), &[3; 32], settings);
+        let record = signed_with_both(&[1; 32], 1);
+        let mut puppet = Puppet {
+            sessions: Sessions::new(&[1; 32], &record, &[1; 32]),
+            endpoint: from,
+        };
+        puppet.call(&node, &endpoint(0), Ask::Ping);
+        puppet.exchange(5, &mut node, &endpoint(0), &mut pong);
+        assert_eq!(node.session_count(), 1);
+        let known = node.table().get(record.id()).map(|known| known.endpoint);
+        assert_eq!(known, is_known.then_some(from), "{family:?} {from:?}");
+    }
+}
+
+/// Has the first node ask the second one something. Gives the answers that the caller sees
+/// in this time.
+fn talk(network: &mut Network, time: u64) -> Vec<bool> {
+    let record = network.nodes[1].record().clone();
+    network.found[0].clear();
+    let now = network.now;
+    let asked = network.nodes[0].talk(now, &record, b"other", b"x").unwrap();
+    network.run(time);
+    let mut out = Vec::new();
+    for found in &network.found[0] {
+        if let Found::TalkResponse { number, response } = found {
+            assert_eq!(*number, asked);
+            out.push(response.is_some());
+        }
+    }
+    out
+}
+
+/// A node that is silent at one of its endpoints is asked at the other one, and one that
+/// is silent at both goes.
+#[test]
+fn one_endpoint_is_dead() {
+    for (first, second) in [(endpoint(1), endpoint6(1)), (endpoint6(1), endpoint(1))] {
+        let mut network = Network::with(2, 0, Family::Both);
+        let id = *network.nodes[1].record().id();
+        network.dead = vec![first];
+        // The table knows nothing yet, so the question goes to both.
+        assert_eq!(talk(&mut network, 5000), [true]);
+        let mut network = Network::with(2, 0, Family::Both);
+        network.dead = vec![first];
+        network.run(60_000);
+        let known = network.nodes[0].table().get(&id).unwrap();
+        assert!(known.endpoint == second && known.checks > 0);
+        // Then it goes to the right one at once.
+        assert_eq!(talk(&mut network, 200), [true]);
+        // The first one comes back when the second one dies.
+        network.dead = vec![second];
+        assert_eq!(talk(&mut network, 5000), [true]);
+        network.run(60_000);
+        let known = network.nodes[0].table().get(&id).unwrap();
+        assert!(known.endpoint == first && known.checks > 0);
+        // Both are dead: one failure for one question, and the node goes.
+        network.dead = vec![first, second];
+        assert_eq!(talk(&mut network, 200_000), [false]);
+        assert!(network.nodes[0].table().get(&id).is_none());
+        assert_eq!(network.nodes[0].lookup_count(), 0);
+    }
+}
+
+/// Nodes that are there at only one of their endpoints find all others that they can
+/// reach.
+#[test]
+fn a_network_with_dead_endpoints() {
+    let count = 9;
+    let mut network = Network::with(count, 0, Family::Both);
+    for i in 0..count {
+        match i % 3 {
+            1 => network.dead.push(endpoint(i)),
+            2 => network.dead.push(endpoint6(i)),
+            _ => {}
+        }
+    }
+    network.run(200_000);
+    for i in 0..count {
+        for j in 0..count {
+            let can_meet = i != j && (i % 3 == 0 || j % 3 == 0 || i % 3 == j % 3);
+            let known = network.nodes[i].table().get(network.nodes[j].record().id());
+            let place = known.filter(|known| known.checks > 0);
+            assert_eq!(place.is_some(), can_meet, "{i} {j}");
+            if let Some(known) = place {
+                assert!(!network.dead.contains(&known.endpoint));
+            }
+        }
+    }
+    // Lookups find them too.
+    for i in 0..count {
+        let target = network.noise.bytes();
+        let now = network.now;
+        let number = network.nodes[i].lookup(now, &target).unwrap();
+        network.run(10_000);
+        let found = network.found[i].iter().find_map(|found| match found {
+            Found::Lookup { number: n, closest } if *n == number => Some(closest.len()),
+            _ => None,
+        });
+        assert_eq!(found, Some(if i % 3 == 0 { 8 } else { 5 }), "{i}");
+    }
+}
+
+/// Has a node ask something that nobody answers. Gives the endpoints that it tries, and
+/// how long it takes until the caller hears that there is no answer.
+fn tries(node: &mut Discovery, start: u64, record: &Record) -> (Vec<Endpoint>, u64) {
+    node.take_packets();
+    node.take_found();
+    let asked = node.talk(start, record, b"other", b"x").unwrap();
+    let mut places = Vec::new();
+    for i in 0..100 {
+        node.tick(start + 100 * i);
+        for (to, _) in node.take_packets() {
+            if !places.contains(&to) {
+                places.push(to);
+            }
+        }
+        for found in node.take_found() {
+            if let Found::TalkResponse { number, response } = found {
+                assert!(number == asked && response.is_none());
+                return (places, 100 * i);
+            }
+        }
+    }
+    panic!("no end after {places:?}");
+}
+
+/// No record has a node send packets to where whoever made it may not name anything.
+#[test]
+fn where_a_node_is_asked() {
+    let at4 = |address, port| Endpoint {
+        address: Address::V4(address),
+        port,
+    };
+    let at6 = |start: [u8; 2], port| {
+        let mut address = [0; 16];
+        address[..2].copy_from_slice(&start);
+        address[15] = 9;
+        Endpoint {
+            address: Address::V6(address),
+            port,
+        }
+    };
+    let public4 = at4([11, 1, 1, 1], 9000);
+    let public6 = at6([0x2a, 0x01], 9000);
+    let private4 = at4([10, 0, 0, 9], 9000);
+    let private6 = at6([0xfd, 0], 9000);
+    let mut inside = [0; 16];
+    inside[10..].copy_from_slice(&[0xff, 0xff, 10, 0, 0, 9]);
+    let inside6 = Endpoint {
+        address: Address::V6(inside),
+        port: 9000,
+    };
+    let both = |four: &Endpoint, six: &Endpoint| {
+        let mut builder = signed(&[1; 32], four).to_builder();
+        builder.set_endpoint(six);
+        builder.sign(&[1; 32], &[1; 32]).unwrap()
+    };
+    let new = || {
+        let secret = [0x77; 32];
+        let mut settings = settings(Vec::new());
+        settings.family = Family::Both;
+        Discovery::new(&secret, &signed_with_both(&secret, 0), &[3; 32], settings)
+    };
+    for (four, six, places) in [
+        (public4, public6, vec![public4, public6]),
+        (private4, private6, vec![private4, private6]),
+        (private4, public6, vec![private4, public6]),
+        (public4, private6, vec![public4]),
+        (public4, inside6, vec![public4]),
+        (public4, at6([0x2a, 0x01], 53), vec![public4]),
+    ] {
+        let time = 2000 * places.len() as u64;
+        assert_eq!(tries(&mut new(), 0, &both(&four, &six)), (places, time));
+    }
+    // An endpoint that was silent just now isn't a second try.
+    let mut node = new();
+    let record = both(&public4, &public6);
+    assert_eq!(tries(&mut node, 0, &record).1, 4000);
+    assert_eq!(tries(&mut node, 4500, &record), (vec![public4], 2000));
+
+    // The table's endpoint counts only if the record has it.
+    let mut node = new();
+    let mut puppet = Puppet::new([1; 32], endpoint(1));
+    puppet.call(&node, &endpoint(0), Ask::Ping);
+    puppet.exchange(0, &mut node, &endpoint(0), &mut pong);
+    assert_eq!(node.table().count().0, 1);
+    let mut builder = Builder::new(2);
+    builder.set_endpoint(&public4);
+    let newer = builder.sign(&[1; 32], &[1; 32]).unwrap();
+    // The table checks the node beside that, where it has it.
+    assert_eq!(tries(&mut node, 0, &newer).0[0], public4);
+}
+
+/// A node at a private and a public endpoint, of which one from the internet can name
+/// only the second.
+#[test]
+fn a_named_node_with_both() {
+    let mut boot = Puppet::new([5; 32], endpoint(5));
+    boot.endpoint.address = Address::V4([5, 1, 1, 1]);
+    let namer = signed(&[5; 32], &boot.endpoint);
+    boot.sessions = Sessions::new(&[5; 32], &namer, &[5; 32]);
+    let mut six = endpoint6(1);
+    six.address = Address::V6([0x2a, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+    let mut builder = signed(&[1; 32], &endpoint(1)).to_builder();
+    builder.set_endpoint(&six);
+    let record = builder.sign(&[1; 32], &[1; 32]).unwrap();
+    let named = Puppet {
+        sessions: Sessions::new(&[1; 32], &record, &[1; 32]),
+        endpoint: six,
+    };
+    let secret = [0x77; 32];
+    let mut settings = settings(vec![namer]);
+    settings.family = Family::Both;
+    let mut node = Discovery::new(&secret, &signed_with_both(&secret, 0), &[3; 32], settings);
+    let mut answer = |peer: &Peer, message: &Message| match message {
+        Message::FindNode { id, .. } => vec![Message::Nodes {
+            id: id.clone(),
+            total: 1,
+            records: vec![record.encoding().to_vec()],
+        }],
+        _ => pong(peer, message),
+    };
+    let mut puppets = [boot, named];
+    for i in 0..60 {
+        node.tick(1000 * i);
+        exchange(&mut puppets, 1000 * i, &mut node, &endpoint(0), &mut answer);
+    }
+    let known = node.table().get(record.id()).unwrap();
+    assert!(known.endpoint == six && known.checks > 0);
+}
+
+/// A node that is known at one of its endpoints and calls from the other one stays where
+/// it is, and is asked for a newer record.
+#[test]
+fn a_newer_record_from_the_other_endpoint() {
+    let secret = [0x77; 32];
+    let mut settings = settings(Vec::new());
+    settings.family = Family::Both;
+    let mut node = Discovery::new(&secret, &signed_with_both(&secret, 0), &[3; 32], settings);
+    let record = signed_with_both(&[1; 32], 1);
+    let mut builder = Builder::new(2);
+    builder.set_endpoint(&endpoint(1));
+    builder.set_endpoint(&endpoint6(1));
+    let newer = builder.sign(&[1; 32], &[1; 32]).unwrap();
+    let mut puppet = Puppet {
+        sessions: Sessions::new(&[1; 32], &record, &[1; 32]),
+        endpoint: endpoint(1),
+    };
+    let mut answer = |peer: &Peer, message: &Message| match message {
+        Message::FindNode { id, distances } if *distances == [0] => vec![Message::Nodes {
+            id: id.clone(),
+            total: 1,
+            records: vec![newer.encoding().to_vec()],
+        }],
+        _ => pong(peer, message),
+    };
+    // It has a session at each of them, and then the new record.
+    for (i, from, here) in [
+        (0, endpoint(1), endpoint(0)),
+        (1, endpoint6(1), endpoint6(0)),
+    ] {
+        puppet.endpoint = from;
+        puppet.call(&node, &here, Ask::Ping);
+        puppet.exchange(i, &mut node, &here, &mut answer);
+    }
+    assert_eq!(node.session_count(), 2);
+    let known = node.table().get(record.id()).unwrap();
+    assert!(known.record == record && known.endpoint == endpoint(1));
+    puppet.sessions.set_record(&newer);
+    puppet.call(&node, &endpoint6(0), Ask::Ping);
+    puppet.exchange(2, &mut node, &endpoint6(0), &mut answer);
+    let known = node.table().get(record.id()).unwrap();
+    assert!(known.record == newer && known.endpoint == endpoint(1));
 }

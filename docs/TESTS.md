@@ -1,7 +1,7 @@
 # Tests
 
 What is proved is in [SOUNDNESS.md](../SOUNDNESS.md). This page is about the rest. All numbers
-are of December 21, 2026.
+are of December 21, 2026, except those of `cargo test`, which are of December 29.
 
 ## With Cargo
 
@@ -13,16 +13,16 @@ The first run downloads the page with the vectors of the packets, from a fixed c
 [ethereum/devp2p](https://github.com/ethereum/devp2p), with `tools/get_vectors.sh`, which checks
 its hash. The page has no license, so it isn't in this repository.
 
-All 57 tests pass, on x86-64 Linux with rustc 1.100.1:
+All 68 tests pass, on x86-64 Linux with rustc 1.100.1:
 
 | Crate | Tests | Among them |
 |---|--:|---|
-| `discv5` | 11 | A network of 100 nodes that know one bootnode; one of 60 that loses a tenth of all packets and a third of its nodes; hostile answers; noise; few packets to nodes that are gone |
+| `discv5` | 19 | A network of 100 nodes that know one bootnode; one of 60 that loses a tenth of all packets and a third of its nodes; hostile answers; noise; few packets to nodes that are gone; new records in small networks; nodes with an endpoint of each kind, of which one is silent |
 | `discv5_wire` | 12 | All vectors, read and made; every prefix, every flipped bit; noise |
 | `discv5_sessions` | 8 | A lost packet, forged packets, handshakes that cross, a node that restarts, many strangers |
 | `discv5_secp256k1` | 6 | Known keys, the nonce of RFC 6979, signatures, shared secrets |
 | `enr` | 6 | The example of EIP-778; every changed byte; 46 published bootnodes |
-| `discv5_table` | 5 | Buckets, limits per range, checks |
+| `discv5_table` | 8 | Buckets, limits per range, checks, nodes that move |
 | `discv5_hashes` | 4 | Published vectors, also of HKDF |
 | `discv5_rlp` | 3 | Only the canonical encoding is read |
 | `discv5_aes` | 2 | NIST SP 800-38A F.5.1, GCM test cases 1 to 4 |
@@ -36,8 +36,23 @@ cargo test --release -p discv5 network -- --nocapture
 
 | Network | Found, of 320 |
 |---|--:|
-| 100 nodes, no loss | 315 |
-| 60 nodes, 10% loss, a third gone | 313 |
+| 100 nodes, no loss | 318 |
+| 60 nodes, 10% loss, a third gone | 316 |
+
+`a_new_record_is_known_soon` and `checks_are_few` have networks in which nodes change their
+records. In a longer run of the same, which is not among the tests, ten changes at different
+moments took this long until all others had the new record, and all nodes together sent this
+many checks in an hour without changes. No packets were lost:
+
+| Nodes | Mean | Longest | Checks in an hour |
+|--:|--:|--:|--:|
+| 2 | 1.1 s | 9.1 s | 24 |
+| 5 | 1.1 s | 9.1 s | 240 |
+| 12 | 1.3 s | 9.1 s | 1,584 |
+| 24 | 1.5 s | 9.1 s | 6,624 |
+
+Before December 29, 2026, every answer put off the next check. Then nobody in the three smaller
+networks had the new record after two hours, and with 24 nodes it took 341 seconds on average.
 
 ## The proved programs
 
@@ -65,7 +80,7 @@ ok    ID signature
 ok    encryption
 ok    record of EIP-778
 of 4950 damaged packets and records, 0 were accepted
-lookups in a network of 60 nodes found 320 of the 320 closest nodes
+lookups in a network of 60 nodes found 319 of the 320 closest nodes
 ```
 
 It also runs with

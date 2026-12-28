@@ -59,13 +59,16 @@ impl Address {
         }
     }
 
-    /// Whether this can't be the address of one node.
+    /// Whether this can't be the address of one node. An IPv4 address inside an IPv6 one
+    /// can't either: a record has a place of its own for the former.
     pub fn is_special(&self) -> bool {
         match self {
             Address::V4([a, _, _, _]) => *a == 0 || *a >= 224,
             Address::V6(bytes) => {
-                let [a, ..] = bytes;
-                *a == 0xff || *bytes == [0; 16]
+                let [a, b, c, d, e, f, g, h, i, j, k, l, ..] = bytes;
+                let zeros = *a | *b | *c | *d | *e | *f | *g | *h | *i | *j;
+                let is_inside = zeros == 0 && *k == 0xff && *l == 0xff;
+                *a == 0xff || *bytes == [0; 16] || is_inside
             }
         }
     }
