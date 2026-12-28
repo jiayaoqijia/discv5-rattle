@@ -10,10 +10,13 @@ mod silent;
 mod votes;
 
 pub use discovery::{Discovery, Family, Found, REFRESH, Settings};
+pub use discv5_sessions::{Limits, Rate};
 pub use discv5_table::is_closer;
 pub use lookup::{Lookup, PARALLEL, RESULT};
 pub use silent::{SHORT_PAUSE, Silent};
 pub use votes::{FEWEST_VOTES, Votes};
 
+#[cfg(test)]
+mod floods;
 #[cfg(test)]
 mod tests;

@@ -3,6 +3,7 @@
 use crate::sessions::{Ask, Peer};
 use discv5_secp256k1::PublicKey;
 use discv5_wire::{Message, Nonce};
+use enr::Endpoint;
 
 /// How many milliseconds an answer may take, and each step of a handshake.
 pub const TIMEOUT: u64 = 1000;
@@ -14,6 +15,10 @@ const LONGEST_WAIT: u64 = 5000;
 pub const MOST_CALLS_PER_PEER: usize = 8;
 /// How many messages may answer one request.
 const MOST_PARTS: u64 = 16;
+/// How many packets from the asked endpoint are looked at for each time that a request is
+/// sent, however many come from there otherwise: the answer, the question who this is, and
+/// as many again.
+const MOST_AWAITED: u32 = 34;
 
 pub struct Call {
     pub number: u64,
@@ -26,6 +31,8 @@ pub struct Call {
     pub tries: u32,
     /// Whether it already led to a handshake.
     pub is_challenged: bool,
+    /// How many packets were looked at since it was sent.
+    awaited: u32,
     /// The records so far, if the answer has several messages.
     records: Vec<Vec<u8>>,
     parts: u64,
@@ -73,6 +80,18 @@ impl Calls {
         false
     }
 
+    /// Whether a packet from here may be an answer. Each call has room for a few.
+    pub fn awaits(&mut self, from: &Endpoint) -> bool {
+        for call in self.list.iter_mut() {
+            let is_asked = call.nonce.is_some() && call.peer.endpoint == *from;
+            if is_asked && call.awaited < MOST_AWAITED {
+                call.awaited = call.awaited.saturating_add(1);
+                return true;
+            }
+        }
+        false
+    }
+
     /// Adds a request that isn't sent yet.
     pub fn add(
         &mut self,
@@ -96,6 +115,7 @@ impl Calls {
             deadline: now.saturating_add(LONGEST_WAIT),
             tries: 0,
             is_challenged: false,
+            awaited: 0,
             records: Vec::new(),
             parts: 0,
         });
@@ -180,6 +200,7 @@ impl Calls {
             } else if call.nonce.is_some() && call.tries < RETRIES && call.parts == 0 {
                 call.tries = call.tries.saturating_add(1);
                 call.is_challenged = false;
+                call.awaited = 0;
                 again.push(call.number);
                 kept.push(call);
             } else {

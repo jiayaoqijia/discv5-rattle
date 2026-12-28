@@ -10,6 +10,7 @@ mod lookup;
 mod silent;
 mod votes;
 
+pub use discv5_sessions::{Limits, Rate};
 pub use discv5_table::is_closer;
 pub use discovery::{Discovery, Family, Found, REFRESH, Settings};
 pub use lookup::{Lookup, PARALLEL, RESULT};

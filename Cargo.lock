@@ -15,6 +15,7 @@ name = "discv5"
 version = "0.1.0"
 dependencies = [
  "discv5_aes",
+ "discv5_secp256k1",
  "discv5_sessions",
  "discv5_table",
  "discv5_wire",

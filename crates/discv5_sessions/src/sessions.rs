@@ -1,4 +1,5 @@
 use crate::calls::{Call, Calls, Outcome, TIMEOUT};
+use crate::limits::{Limits, Rate};
 use crate::random::Random;
 use discv5_secp256k1::{PublicKey, compress, public_key};
 use discv5_wire::{
@@ -12,6 +13,32 @@ use enr::{Endpoint, NodeId, Record};
 pub const MOST_SESSIONS: usize = 1000;
 /// How many handshakes others may have begun and not finished.
 pub const MOST_CHALLENGES: usize = 256;
+
+/// How many packets are looked at from one address, and from all, if this node hasn't
+/// asked for them. A busy node sends a few in a second to one that it knows, so dozens of
+/// nodes can share an address.
+pub const PACKETS: [Rate; 2] = [
+    Rate {
+        burst: 100,
+        pause: 20,
+    },
+    Rate {
+        burst: 500,
+        pause: 1,
+    },
+];
+/// The same for handshakes. Each takes up to three multiplications on the curve, which cost
+/// as much as dozens of other packets, and a node needs only one.
+pub const HANDSHAKES: [Rate; 2] = [
+    Rate {
+        burst: 20,
+        pause: 100,
+    },
+    Rate {
+        burst: 100,
+        pause: 10,
+    },
+];
 
 /// A node at an endpoint. If it moves, it needs a new session.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -100,6 +127,8 @@ pub struct Sessions {
     sessions: Vec<Session>,
     challenges: Vec<Challenge>,
     calls: Calls,
+    limits: Limits,
+    handshakes: Limits,
     packets: Vec<(Endpoint, Vec<u8>)>,
     events: Vec<Event>,
 }
@@ -120,13 +149,20 @@ impl Sessions {
     /// `record` has to be signed with `secret`. `seed` is a random number that is
     /// used for nothing else.
     pub fn new(secret: &[u8; 32], record: &Record, seed: &[u8; 32]) -> Sessions {
+        let mut random = Random::new(seed);
+        let [each, all] = PACKETS;
+        let limits = Limits::new(&random.take(), each, all);
+        let [each, all] = HANDSHAKES;
+        let handshakes = Limits::new(&random.take(), each, all);
         Sessions {
             secret: *secret,
             record: record.clone(),
-            random: Random::new(seed),
+            random,
             sessions: Vec::new(),
             challenges: Vec::new(),
             calls: Calls::new(),
+            limits,
+            handshakes,
             packets: Vec::new(),
             events: Vec::new(),
         }
@@ -285,8 +321,13 @@ impl Sessions {
         }
     }
 
-    /// Takes a packet from the network.
+    /// Takes a packet from the network. Those that this side hasn't asked for count, and
+    /// nothing is done with more than there is room for.
     pub fn receive(&mut self, now: u64, from: &Endpoint, bytes: &[u8]) {
+        let is_counted = !self.calls.awaits(from);
+        if is_counted && !self.limits.takes(now, &from.address) {
+            return;
+        }
         let Ok(packet) = Packet::decode(self.record.id(), bytes) else {
             return;
         };
@@ -296,7 +337,7 @@ impl Sessions {
                     id: *source,
                     endpoint: *from,
                 };
-                self.receive_message(now, &peer, &packet);
+                self.receive_message(now, &peer, &packet, is_counted);
             }
             Kind::WhoAreYou { sequence, .. } => {
                 self.receive_challenge(now, from, &packet, *sequence);
@@ -311,12 +352,19 @@ impl Sessions {
                     id: *source,
                     endpoint: *from,
                 };
-                self.receive_handshake(now, &peer, &packet, signature, ephemeral_key, record);
+                if self.may_ask(now, from, is_counted) {
+                    self.receive_handshake(now, &peer, &packet, signature, ephemeral_key, record);
+                }
             }
         }
     }
 
-    fn receive_message(&mut self, now: u64, peer: &Peer, packet: &Packet) {
+    /// Whether there is room for a packet that is no answer. It may be counted already.
+    fn may_ask(&mut self, now: u64, from: &Endpoint, is_counted: bool) -> bool {
+        is_counted || self.limits.takes(now, &from.address)
+    }
+
+    fn receive_message(&mut self, now: u64, peer: &Peer, packet: &Packet, is_counted: bool) {
         if let Some(at) = find(&self.sessions, peer) {
             if let Some(session) = self.sessions.get_mut(at) {
                 let mut text = decrypt(packet, &session.read_key);
@@ -327,10 +375,13 @@ impl Sessions {
                 }
                 if let Some(text) = text {
                     session.used = now;
-                    self.receive_text(peer, &text);
+                    self.receive_text(now, peer, &text, is_counted);
                     return;
                 }
             }
+        }
+        if !self.may_ask(now, &peer.endpoint, is_counted) {
+            return;
         }
         // Anyone can send such a packet, so an old session stays until there is a new
         // one.
@@ -340,15 +391,17 @@ impl Sessions {
         });
     }
 
-    fn receive_text(&mut self, peer: &Peer, text: &[u8]) {
+    fn receive_text(&mut self, now: u64, peer: &Peer, text: &[u8], is_counted: bool) {
         let Ok(message) = Message::decode(text) else {
             return;
         };
         if message.is_request() {
-            self.events.push(Event::Request {
-                peer: *peer,
-                message,
-            });
+            if self.may_ask(now, &peer.endpoint, is_counted) {
+                self.events.push(Event::Request {
+                    peer: *peer,
+                    message,
+                });
+            }
             return;
         }
         if let Outcome::Answer(call, message) = self.calls.answer(peer, message) {
@@ -514,8 +567,9 @@ impl Sessions {
         Some((packet, keys.initiator, keys.recipient))
     }
 
-    /// The other side answers a challenge. If anything is wrong the challenge stays,
-    /// since someone else may have sent this.
+    /// The other side answers a challenge. If anything is wrong the challenge is over, so
+    /// that nobody can have this side check one handshake after the other. A node that
+    /// someone else has spoiled it for asks again after a second.
     fn receive_handshake(
         &mut self,
         now: u64,
@@ -525,17 +579,18 @@ impl Sessions {
         ephemeral_key: &[u8; 33],
         record: &[u8],
     ) {
-        let blind = self.random.take();
         let mut at = 0;
         while at < self.challenges.len() && self.challenges[at].peer != *peer {
             at += 1;
         }
-        let Some(challenge) = self.challenges.get(at) else {
-            return;
-        };
-        if challenge.deadline <= now {
+        if at >= self.challenges.len() {
             return;
         }
+        let challenge = self.challenges.remove(at);
+        if challenge.deadline <= now || !self.handshakes.takes(now, &peer.endpoint.address) {
+            return;
+        }
+        let blind = self.random.take();
         let Some(record) = newest(&peer.id, &challenge.known, record) else {
             return;
         };
@@ -551,15 +606,12 @@ impl Sessions {
         let Some(text) = decrypt(packet, &keys.initiator) else {
             return;
         };
-        if at < self.challenges.len() {
-            self.challenges.remove(at);
-        }
         self.begin(now, peer, keys.recipient, keys.initiator);
         self.events.push(Event::Met {
             peer: *peer,
             record,
         });
-        self.receive_text(peer, &text);
+        self.receive_text(now, peer, &text, true);
         self.send_waiting(now, peer, None);
     }
 
