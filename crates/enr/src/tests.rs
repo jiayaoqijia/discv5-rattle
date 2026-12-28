@@ -139,6 +139,11 @@ fn addresses() {
     assert_eq!(v4(8, 8).range(), Address::V4([8, 8, 3, 0]));
     let mut six = [0; 16];
     assert!(Address::V6(six).is_special());
+    six[10] = 0xff;
+    six[11] = 0xff;
+    assert!(Address::V6(six).is_special());
+    six[10] = 0;
+    six[11] = 0;
     six[15] = 1;
     assert!(Address::V6(six).is_loopback());
     six[0] = 0xfe;
