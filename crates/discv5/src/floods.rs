@@ -276,9 +276,18 @@ struct Other {
 
 impl Other {
     fn new(from: Endpoint) -> Other {
-        let stranger = Stranger::new(77, from);
+        Other::with_both(from, from)
+    }
+
+    /// One that has another endpoint too, but sends from this one.
+    fn with_both(from: Endpoint, other: Endpoint) -> Other {
+        let secret = [77; 32];
+        let mut builder = Builder::new(1);
+        builder.set_endpoint(&from);
+        builder.set_endpoint(&other);
+        let record = builder.sign(&secret, &[1; 32]).unwrap();
         Other {
-            sessions: Sessions::new(&stranger.secret, &stranger.record, &[4; 32]),
+            sessions: Sessions::new(&secret, &record, &[4; 32]),
             from,
         }
     }
@@ -356,6 +365,42 @@ fn answers_get_through() {
     );
 }
 
+/// A node that is silent at one endpoint is asked at its other one. Then that address may
+/// answer, whatever else comes from it, and nothing of this counts for the first address.
+#[test]
+fn a_second_endpoint_may_answer_too() {
+    let mut node = node();
+    let first = at([10, 0, 0, 2], 9000);
+    let second = |port| {
+        let mut bytes = [0; 16];
+        bytes[..2].copy_from_slice(&[0x2a, 1]);
+        Endpoint {
+            address: Address::V6(bytes),
+            port,
+        }
+    };
+    let mut other = Other::with_both(second(9000), first);
+    let record = other.sessions.record().clone();
+    let number = node.talk(1000, &record, b"any", b"thing").unwrap();
+    for now in [1000, 1000 + TIMEOUT] {
+        node.tick(now);
+        let packets = node.take_packets();
+        assert!(!packets.is_empty() && packets.iter().all(|(to, _)| *to == first));
+    }
+    let now = 1000 + 2 * TIMEOUT;
+    assert_eq!(questions(&mut node, now, (0..150).map(second)), 100);
+    node.tick(now);
+    for _ in 0..3 {
+        for packet in other.answers(&mut node, now) {
+            node.receive(now, &other.from, &packet);
+        }
+    }
+    assert!(has_answer(&mut node, number));
+    assert_eq!(questions(&mut node, now, [second(1)].into_iter()), 0);
+    let ports = (0..150).map(|port| at([10, 0, 0, 2], 1000 + port));
+    assert_eq!(questions(&mut node, now, ports), 100);
+}
+
 /// To have been asked is no leave to send whatever one likes: requests count, and some packets
 /// later even answers do.
 #[test]
@@ -375,6 +420,7 @@ fn an_asked_node_has_a_limit_too() {
         let answers = other.answers(&mut node, 1000);
         // Requests in the session, and messages that can't be read.
         let mut stranger = Stranger::new(77, other.from);
+        stranger.record = record.clone();
         for i in 0..noise {
             let packet = if i % 2 == 0 && i < 16 {
                 let to = node.record().clone();
