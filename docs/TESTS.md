@@ -1,7 +1,8 @@
 # Tests
 
 What is proved is in [SOUNDNESS.md](../SOUNDNESS.md). This page is about the rest. All numbers
-are of December 21, 2026.
+are of December 21, 2026, but for the tests with Cargo and what packets cost, which are of
+December 29.
 
 ## With Cargo
 
@@ -13,13 +14,13 @@ The first run downloads the page with the vectors of the packets, from a fixed c
 [ethereum/devp2p](https://github.com/ethereum/devp2p), with `tools/get_vectors.sh`, which checks
 its hash. The page has no license, so it isn't in this repository.
 
-All 57 tests pass, on x86-64 Linux with rustc 1.100.1:
+All 66 tests pass, on x86-64 Linux with rustc 1.100.1:
 
 | Crate | Tests | Among them |
 |---|--:|---|
-| `discv5` | 11 | A network of 100 nodes that know one bootnode; one of 60 that loses a tenth of all packets and a third of its nodes; hostile answers; noise; few packets to nodes that are gone |
+| `discv5` | 18 | A network of 100 nodes that know one bootnode; one of 60 that loses a tenth of all packets and a third of its nodes; hostile answers; noise; few packets to nodes that are gone; limits for one address and for all; answers that get through whatever else comes |
 | `discv5_wire` | 12 | All vectors, read and made; every prefix, every flipped bit; noise |
-| `discv5_sessions` | 8 | A lost packet, forged packets, handshakes that cross, a node that restarts, many strangers |
+| `discv5_sessions` | 10 | A lost packet, forged packets, changed handshakes, handshakes that cross, a node that restarts, many strangers, limits |
 | `discv5_secp256k1` | 6 | Known keys, the nonce of RFC 6979, signatures, shared secrets |
 | `enr` | 6 | The example of EIP-778; every changed byte; 46 published bootnodes |
 | `discv5_table` | 5 | Buckets, limits per range, checks |

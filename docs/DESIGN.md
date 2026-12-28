@@ -29,7 +29,9 @@ that each function ends needs no assumption about threads or the network.
 | A WHOAREYOU counts only from the endpoint that was asked, and a second one ends the request | sigp/discv5 | `sessions.rs` |
 | After a handshake, other open requests are sent again under the new keys | sigp/discv5 | `sessions.rs` |
 | The old reading key stays for a while, for handshakes that cross | sigp/discv5, go-ethereum | `Session::old_read_key` |
-| A WHOAREYOU that is still open is sent again and not replaced, so nobody can break a handshake by sending noise; a wrong signature doesn't end it | nim-eth, sigp/discv5 | `sessions.rs` |
+| A WHOAREYOU that is still open is sent again and not replaced, so nobody can break a handshake by sending noise | nim-eth, sigp/discv5 | `sessions.rs` |
+| Each WHOAREYOU has one answer: after a handshake that is wrong, it is no longer open | go-ethereum, nim-eth | `sessions.rs` |
+| A limit on the packets from one address and on those from all, which answers to this node's own requests don't count for | sigp/discv5 (its filter), ChainSafe/discv5 (its rate limiter) | `limits.rs` |
 | At most 8 open requests per node | nim-eth | `calls.rs` |
 | A nonce is a counter and a random part | go-ethereum | `sessions.rs` |
 | 3 records in a NODES message, so that it fits in 1,280 bytes | nim-eth | `discovery.rs` |
@@ -54,9 +56,36 @@ Read were [devp2p](https://github.com/ethereum/devp2p) at `9a2eb4d`,
 [Lighthouse](https://github.com/sigp/lighthouse) at `57c2abc`,
 [Prysm](https://github.com/OffchainLabs/prysm) at `b469a26`,
 [Teku](https://github.com/Consensys/teku) at `019ea0b` and
-[Lodestar](https://github.com/ChainSafe/lodestar) at `02a513b`.
+[Lodestar](https://github.com/ChainSafe/lodestar) at `02a513b`, and for the limits
+sigp/discv5 at `83442b7`, [ChainSafe/discv5](https://github.com/ChainSafe/discv5) at `58175d6`,
+nim-eth at `66c6d2c` and go-ethereum at `3c308e7`.
 
 ## Choices of our own
+
+**Limits.** What a packet costs depends on its kind: a handshake takes up to three
+multiplications on the curve, which is as much as dozens of other packets. So there are two
+limits for each address and two for all addresses together:
+
+| | At once | Then in a second |
+|---|--:|--:|
+| Packets from one address | 100 | 50 |
+| Packets from all | 500 | 1,000 |
+| Handshakes from one address | 20 | 10 |
+| Handshakes from all | 100 | 100 |
+
+What is more is dropped before anything is decoded, or for a handshake before a signature is
+checked. Nobody is banned, since a sender can make up its address. Dozens of nodes can share
+an address, and an IPv6 network of 64 bits counts as one, since one user has all of it.
+
+If this node has asked an endpoint, the next 34 packets from there are looked at in any case,
+which is room for the 16 messages of an answer twice. Those among them that turn out to be
+requests, handshakes or unreadable count all the same. So a node that was asked can answer,
+whatever others at its address send.
+
+The limits for addresses are 4,096 times of eight bytes, and a hash with a secret says which
+one is an address's. So they never grow, and nobody can choose an address to share one with
+another. See `limits.rs`. `Limits` is public, for programs that read the socket on a thread of
+its own and drop floods there.
 
 **Silent endpoints.** Nodes that are gone stay in the tables of others for a while, and
 each lookup hears of them again. In a first version of this code, a node that looked up
@@ -83,8 +112,7 @@ no proof against them. The key only names a node; nothing is paid with it.
 
 ## What isn't there
 
-- A limit on the packets per second from one address. sigp/discv5 has one, and bans. Here,
-  only the number of open handshakes is limited, to 256.
+- Bans. sigp/discv5 has them for addresses that go over its limits.
 - Topics. The specification of v5.1 has no messages for them yet.
 - The choice of which peers to connect to. That is for the node that uses this.
 - A database of nodes across restarts. The caller can keep the records that it gets, and give

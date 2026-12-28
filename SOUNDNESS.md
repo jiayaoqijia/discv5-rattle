@@ -50,10 +50,9 @@ nothing proves that they can't.
 
 ## Known weak spots
 
-- Nothing limits how many packets one address may send. Each packet that can't be decrypted
-  costs a little work, and each handshake about two multiplications on the curve.
-- At most 256 handshakes can be open. Who sends enough packets from made-up addresses can keep
-  new nodes from beginning one. Sessions that are there go on.
+- Packets have limits, and at most 256 handshakes can be open. Who sends enough packets from
+  made-up addresses can keep new nodes from beginning one, and can keep requests of others from
+  being answered. This node's own requests go on, and so do the answers to them.
 - `discover` takes its keys and its seed from `/dev/urandom`. A caller of the library that
   gives the same seed twice for one key would repeat nonces, which breaks AES-GCM.
 - Secrets aren't wiped from memory.
@@ -64,6 +63,8 @@ nothing proves that they can't.
 |---|--:|
 | Sessions | 1,000 |
 | Open handshakes that others began | 256 |
+| Packets in a second from one address, and from all | 50 and 1,000 |
+| Handshakes in a second from one address, and from all | 10 and 100 |
 | Open requests per node | 8 |
 | Lookups at once, and nodes that each one remembers | 8 and 200 |
 | Nodes and spare ones per bucket | 16 and 10 |
