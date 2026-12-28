@@ -21,12 +21,16 @@ const LONGEST_PAUSE: u64 = 300_000;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Node {
     pub record: Record,
-    /// Where it gets its packets.
+    /// Where it gets its packets: at one of the endpoints in its record.
     pub endpoint: Endpoint,
     /// How often it has answered. It is only named to others if it did.
     pub checks: u32,
     /// When it should be asked again whether it is there.
     pub next_check: u64,
+    /// When it was asked that last, and which sequence number of the local record it
+    /// was told then.
+    pub checked_at: u64,
+    pub told: u64,
 }
 
 struct Bucket {
@@ -97,6 +101,17 @@ fn pause(checks: u32) -> u64 {
         LONGEST_PAUSE
     } else {
         pause
+    }
+}
+
+/// When to check a node, if `sequence` is the number of the local record. One that
+/// hasn't been told of that record is checked sooner.
+fn due_at(node: &Node, sequence: u64) -> u64 {
+    if node.told == sequence {
+        node.next_check
+    } else {
+        node.next_check
+            .min(node.checked_at.saturating_add(FIRST_CHECK))
     }
 }
 
@@ -184,6 +199,8 @@ impl Table {
             endpoint: *endpoint,
             checks: 0,
             next_check: now,
+            checked_at: now,
+            told: 0,
         };
         if let Some(at) = place(&bucket.nodes, &id) {
             let Some(old) = bucket.nodes.get_mut(at) else {
@@ -220,7 +237,11 @@ impl Table {
 
     /// Notes that a node answered from `endpoint`, if it is the one that the table
     /// has.
-    pub fn answered(&mut self, id: &NodeId, endpoint: &Endpoint, now: u64) {
+    ///
+    /// Only a PONG says which record the node has now. So no other answer puts the next
+    /// check off: in a small network they come all the time, and then nobody would hear
+    /// of a newer record.
+    pub fn answered(&mut self, id: &NodeId, endpoint: &Endpoint, is_pong: bool, now: u64) {
         let Some(bucket) = self.bucket_mut(id) else {
             return;
         };
@@ -232,8 +253,30 @@ impl Table {
         };
         if node.endpoint == *endpoint {
             node.checks = node.checks.saturating_add(1);
-            node.next_check = now.saturating_add(pause(node.checks));
+            if is_pong {
+                node.next_check = now.saturating_add(pause(node.checks));
+            }
         }
+    }
+
+    /// Has a node asked at the other endpoint in its record, now that it is silent at
+    /// this one. Says no if it isn't there, or if there are too many of that range.
+    pub fn move_to(&mut self, id: &NodeId, endpoint: &Endpoint, now: u64) -> bool {
+        if !self.has_room(id, &endpoint.address) {
+            return false;
+        }
+        let Some(bucket) = self.bucket_mut(id) else {
+            return false;
+        };
+        let Some(at) = place(&bucket.nodes, id) else {
+            return false;
+        };
+        let Some(node) = bucket.nodes.get_mut(at) else {
+            return false;
+        };
+        node.endpoint = *endpoint;
+        node.next_check = now;
+        true
     }
 
     /// Notes that a node didn't answer. One that often did gets more chances. If it
@@ -265,14 +308,18 @@ impl Table {
 
     /// The node whose check is the longest overdue, if one is. Its next check is put
     /// off, so that it isn't given again before its answer can be there.
-    pub fn next_due(&mut self, now: u64) -> Option<Node> {
+    ///
+    /// `sequence` is the number of the local record, which the check tells the node.
+    /// After a change, all nodes are due at once, but none twice within `FIRST_CHECK`.
+    pub fn next_due(&mut self, now: u64, sequence: u64) -> Option<Node> {
         let mut oldest: Option<NodeId> = None;
         let mut time = now;
         for bucket in &self.buckets {
             for node in &bucket.nodes {
-                if node.next_check < time || (node.next_check == time && oldest.is_none()) {
+                let due = due_at(node, sequence);
+                if due < time || (due == time && oldest.is_none()) {
                     oldest = Some(*node.record.id());
-                    time = node.next_check;
+                    time = due;
                 }
             }
         }
@@ -281,6 +328,8 @@ impl Table {
         let at = place(&bucket.nodes, &id)?;
         let node = bucket.nodes.get_mut(at)?;
         node.next_check = now.saturating_add(FIRST_CHECK);
+        node.checked_at = now;
+        node.told = sequence;
         Some(node.clone())
     }
 
@@ -357,7 +406,7 @@ fn update(old: &mut Node, new: Node, is_allowed: bool) -> Added {
     if new.record.sequence() <= old.record.sequence() {
         return Added::Known;
     }
-    if new.endpoint == old.endpoint {
+    if new.record.has_endpoint(&old.endpoint) {
         old.record = new.record;
         return Added::Updated;
     }

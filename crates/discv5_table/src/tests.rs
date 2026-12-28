@@ -73,7 +73,7 @@ fn the_limits_always_hold() {
                 let added = table.add(record, endpoint, step);
                 outcomes[added as usize] += 1;
             }
-            4 => table.answered(&id, endpoint, step),
+            4 => table.answered(&id, endpoint, step % 2 == 0, step),
             _ => {
                 table.failed(&id, step);
             }
@@ -110,7 +110,7 @@ fn the_closest_are_found() {
         let (record, endpoint) = node(&noise.id(), 1, [10, 0, 0, i]);
         if table.add(&record, &endpoint, 0) == Added::New {
             if i % 3 > 0 {
-                table.answered(record.id(), &endpoint, 0);
+                table.answered(record.id(), &endpoint, true, 0);
                 ids.push(*record.id());
             }
         }
@@ -152,17 +152,17 @@ fn checks_and_spares() {
 
     // Each is due once, and then not for a while.
     for _ in 0..16 {
-        let due = table.next_due(100).unwrap();
-        table.answered(due.record.id(), &due.endpoint, 100);
+        let due = table.next_due(100, 1).unwrap();
+        table.answered(due.record.id(), &due.endpoint, true, 100);
     }
-    assert!(table.next_due(100 + 9_999).is_none());
-    assert!(table.next_due(100 + 10_000).is_some());
+    assert!(table.next_due(100 + 9_999, 1).is_none());
+    assert!(table.next_due(100 + 10_000, 1).is_some());
     assert_eq!(table.at_distance(256).len(), 16);
 
     // One that often answered isn't dropped at once.
     let (record, endpoint) = &far[0];
     for _ in 0..8 {
-        table.answered(record.id(), endpoint, 200);
+        table.answered(record.id(), endpoint, true, 200);
     }
     assert!(!table.failed(record.id(), 300) && !table.failed(record.id(), 300));
     assert!(table.failed(record.id(), 300));
@@ -189,4 +189,96 @@ fn one_range_of_addresses() {
     assert!(added > 2 && added <= PER_RANGE);
     let (all, _) = table.count();
     assert!(all <= added);
+}
+
+/// Node `number` with an endpoint of its own over IPv4, and one over IPv6 in a range that
+/// all of them share.
+fn with_both(secret: &[u8; 32], sequence: u64, number: u8) -> (Record, Endpoint, Endpoint) {
+    let (record, four) = node(secret, sequence, [9, 0, number, 1]);
+    let mut address = [0; 16];
+    address[..4].copy_from_slice(&[0x26, 0x06, 0x47, 0]);
+    address[15] = number;
+    let six = Endpoint {
+        address: Address::V6(address),
+        port: 9000,
+    };
+    let mut builder = record.to_builder();
+    builder.set_endpoint(&six);
+    (builder.sign(secret, &[9; 32]).unwrap(), four, six)
+}
+
+/// A second endpoint is no way around the limits for ranges.
+#[test]
+fn nodes_that_move() {
+    let mut noise = Noise(9);
+    let mut table = Table::new(&noise.id());
+    let mut moved = 0;
+    for i in 0..200u8 {
+        let (record, four, six) = with_both(&noise.id(), 1, i);
+        let was_added = table.add(&record, &four, 0) == Added::New;
+        let has_moved = table.move_to(record.id(), &six, 50);
+        assert!(was_added || !has_moved);
+        moved += has_moved as usize;
+        if let Some(node) = table.get(record.id()) {
+            assert_eq!(node.endpoint, if has_moved { six } else { four });
+        }
+        if has_moved {
+            // It is asked there at once.
+            assert_eq!(table.get(record.id()).unwrap().next_check, 50);
+        }
+    }
+    assert!(moved > 2 && moved <= PER_RANGE, "{moved}");
+}
+
+/// A node with two endpoints stays where it is while its record has that one, and keeps
+/// what it has earned.
+#[test]
+fn newer_records() {
+    let mut noise = Noise(10);
+    let mut table = Table::new(&noise.id());
+    let secret = noise.id();
+    let (old, _, six) = with_both(&secret, 1, 1);
+    let id = *old.id();
+    assert_eq!(table.add(&old, &six, 0), Added::New);
+    table.answered(&id, &six, true, 0);
+    let (new, four, _) = with_both(&secret, 2, 1);
+    assert_eq!(table.add(&new, &four, 5), Added::Updated);
+    let known = table.get(&id).unwrap();
+    assert_eq!(
+        (&known.record, known.endpoint, known.checks),
+        (&new, six, 1)
+    );
+    // Without that endpoint in its record, it has to answer at the other one.
+    let (last, _) = node(&secret, 3, [9, 0, 1, 1]);
+    assert_eq!(table.add(&last, &four, 7), Added::Updated);
+    let known = table.get(&id).unwrap();
+    assert_eq!(
+        (known.endpoint, known.checks, known.next_check),
+        (four, 0, 7)
+    );
+}
+
+/// Only a PONG puts the next check off, and a newer local record brings it forward.
+#[test]
+fn when_a_node_is_checked() {
+    let mut noise = Noise(11);
+    let mut table = Table::new(&noise.id());
+    let (record, endpoint) = node(&noise.id(), 1, [10, 0, 0, 1]);
+    let id = *record.id();
+    table.add(&record, &endpoint, 0);
+    assert!(table.next_due(0, 1).is_some());
+    table.answered(&id, &endpoint, true, 100);
+    for i in 0..90 {
+        table.answered(&id, &endpoint, false, 200 + 100 * i);
+    }
+    assert_eq!(table.get(&id).unwrap().checks, 91);
+    assert!(table.next_due(10_099, 1).is_none() && table.next_due(10_100, 1).is_some());
+    table.answered(&id, &endpoint, true, 10_200);
+    assert!(table.next_due(310_199, 1).is_none() && table.next_due(310_200, 1).is_some());
+    // The local record changes while that check is on its way, so its answer doesn't mean
+    // that the node heard of it.
+    table.answered(&id, &endpoint, true, 310_300);
+    assert!(table.next_due(320_199, 2).is_none() && table.next_due(320_200, 2).is_some());
+    table.answered(&id, &endpoint, true, 320_300);
+    assert!(table.next_due(620_299, 2).is_none() && table.next_due(620_300, 2).is_some());
 }

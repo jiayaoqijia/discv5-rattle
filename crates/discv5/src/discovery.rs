@@ -76,6 +76,20 @@ pub enum Found {
 struct Query {
     call: u64,
     distances: Vec<u64>,
+    record: Record,
+    /// Where the node is asked next if it is silent.
+    other: Option<Endpoint>,
+}
+
+/// A TALKREQ message that waits for an answer.
+struct Talk {
+    /// What the caller knows it by. The call has another number once the node is asked
+    /// at its other endpoint.
+    number: u64,
+    call: u64,
+    ask: Ask,
+    record: Record,
+    other: Option<Endpoint>,
 }
 
 pub struct Discovery {
@@ -87,7 +101,7 @@ pub struct Discovery {
     next_lookup: u64,
     queries: Vec<Query>,
     /// The calls of `talk` that wait for an answer.
-    talks: Vec<u64>,
+    talks: Vec<Talk>,
     silent: Silent,
     /// What others say of each address apart: a node with both can be told less often
     /// of one, and the votes for one are no votes against the other.
@@ -104,20 +118,55 @@ pub struct Discovery {
     next_checked: usize,
 }
 
-/// Where a node can be reached, if it can.
-fn endpoint_of(record: &Record, family: Family) -> Option<Endpoint> {
-    let endpoint = match family {
-        Family::V4 => record.endpoint4(),
-        Family::V6 => record.endpoint6(),
-        Family::Both => match record.endpoint4() {
-            Some(endpoint) => Some(endpoint),
-            None => record.endpoint6(),
-        },
-    }?;
+/// An endpoint, if one node can have it.
+fn usable(endpoint: Option<Endpoint>) -> Option<Endpoint> {
+    let endpoint = endpoint?;
     if endpoint.address.is_special() {
         None
     } else {
         Some(endpoint)
+    }
+}
+
+/// Where a node can be reached over IPv4 and over IPv6.
+fn endpoints_of(record: &Record, family: Family) -> (Option<Endpoint>, Option<Endpoint>) {
+    let four = match family {
+        Family::V6 => None,
+        _ => usable(record.endpoint4()),
+    };
+    let six = match family {
+        Family::V4 => None,
+        _ => usable(record.endpoint6()),
+    };
+    (four, six)
+}
+
+/// Where a node is asked first, if it can be reached. With both, that is IPv4: a socket
+/// for both says nothing about whether the network behind it has IPv6 too.
+fn endpoint_of(record: &Record, family: Family) -> Option<Endpoint> {
+    match endpoints_of(record, family) {
+        (Some(four), _) => Some(four),
+        (None, six) => six,
+    }
+}
+
+/// An endpoint, if a node at `from` may name it.
+fn named(from: &Endpoint, endpoint: Option<Endpoint>) -> Option<Endpoint> {
+    let endpoint = endpoint?;
+    if endpoint.port > LOWEST_PORT && from.address.may_name(&endpoint.address) {
+        Some(endpoint)
+    } else {
+        None
+    }
+}
+
+/// Where to ask a node with two endpoints when it is silent at this one. It counts as
+/// named by the node itself, so that no record has us send packets into our own network.
+fn other_endpoint(record: &Record, family: Family, endpoint: &Endpoint) -> Option<Endpoint> {
+    let (four, six) = endpoints_of(record, family);
+    match endpoint.address {
+        Address::V4(_) => named(endpoint, six),
+        Address::V6(_) => named(endpoint, four),
     }
 }
 
@@ -197,8 +246,9 @@ impl Discovery {
     pub fn tick(&mut self, now: u64) {
         self.sessions.tick(now);
         self.work(now);
+        let sequence = self.record().sequence();
         for _ in 0..CHECKS {
-            let Some(node) = self.table.next_due(now) else {
+            let Some(node) = self.table.next_due(now, sequence) else {
                 break;
             };
             self.sessions
@@ -217,7 +267,8 @@ impl Discovery {
         if !has_enough {
             for at in 0..self.settings.bootnodes.len() {
                 if let Some(record) = self.settings.bootnodes.get(at) {
-                    if let Some(endpoint) = endpoint_of(record, self.settings.family) {
+                    if let Some(first) = endpoint_of(record, self.settings.family) {
+                        let endpoint = self.best_endpoint(now, record, &first);
                         self.table.add(record, &endpoint, now);
                     }
                 }
@@ -260,6 +311,32 @@ impl Discovery {
         self.lookups.len()
     }
 
+    /// Where to ask a node: where the table has it, or else at `first`. If it was silent
+    /// there lately, it is asked at its other endpoint.
+    fn best_endpoint(&self, now: u64, record: &Record, first: &Endpoint) -> Endpoint {
+        if let Some(node) = self.table.get(record.id()) {
+            if record.has_endpoint(&node.endpoint) {
+                return node.endpoint;
+            }
+        }
+        if self.silent.has(now, first) {
+            if let Some(other) = self.awake_other(now, record, first) {
+                return other;
+            }
+        }
+        *first
+    }
+
+    /// The other endpoint of a node, if it wasn't silent there lately.
+    fn awake_other(&self, now: u64, record: &Record, endpoint: &Endpoint) -> Option<Endpoint> {
+        let other = other_endpoint(record, self.settings.family, endpoint)?;
+        if self.silent.has(now, &other) {
+            None
+        } else {
+            Some(other)
+        }
+    }
+
     /// Sends a TALKREQ message. Gives the number that the answer will have.
     pub fn talk(
         &mut self,
@@ -268,31 +345,52 @@ impl Discovery {
         protocol: &[u8],
         request: &[u8],
     ) -> Option<u64> {
-        let endpoint = endpoint_of(record, self.settings.family)?;
+        let first = endpoint_of(record, self.settings.family)?;
+        let endpoint = self.best_endpoint(now, record, &first);
         let ask = Ask::Talk {
             protocol: protocol.to_vec(),
             request: request.to_vec(),
         };
-        let number = self.sessions.call(now, record, &endpoint, ask)?;
-        self.talks.push(number);
+        let number = self.sessions.call(now, record, &endpoint, ask.clone())?;
+        self.talks.push(Talk {
+            number,
+            call: number,
+            ask,
+            record: record.clone(),
+            other: other_endpoint(record, self.settings.family, &endpoint),
+        });
         Some(number)
     }
 
-    /// Notes the end of a TALKREQ message, if the call was one.
-    fn end_talk(&mut self, number: u64, response: Option<Vec<u8>>) {
-        let mut kept = Vec::new();
-        let mut is_there = false;
-        for talk in &self.talks {
-            if *talk == number {
-                is_there = true;
+    /// Takes the TALKREQ message that was sent with this call, if there is one.
+    fn take_talk(&mut self, call: u64) -> Option<Talk> {
+        let mut out = None;
+        let mut old = Vec::new();
+        old.append(&mut self.talks);
+        for talk in old {
+            if talk.call == call {
+                out = Some(talk);
             } else {
-                kept.push(*talk);
+                self.talks.push(talk);
             }
         }
-        self.talks = kept;
-        if is_there {
-            self.found.push(Found::TalkResponse { number, response });
+        out
+    }
+
+    /// Asks a node again that was silent, at its other endpoint. Gives the number of the
+    /// call, if there is such an endpoint and it wasn't silent lately.
+    fn ask_elsewhere(
+        &mut self,
+        now: u64,
+        record: &Record,
+        other: Option<Endpoint>,
+        ask: Ask,
+    ) -> Option<u64> {
+        let endpoint = other?;
+        if self.silent.has(now, &endpoint) {
+            return None;
         }
+        self.sessions.call(now, record, &endpoint, ask)
     }
 
     pub fn answer_talk(&mut self, now: u64, peer: &Peer, id: &RequestId, response: &[u8]) {
@@ -315,17 +413,22 @@ impl Discovery {
             distances: distances.clone(),
         };
         let call = self.sessions.call(now, record, endpoint, ask)?;
-        self.queries.push(Query { call, distances });
+        self.queries.push(Query {
+            call,
+            distances,
+            record: record.clone(),
+            other: other_endpoint(record, self.settings.family, endpoint),
+        });
         Some(call)
     }
 
-    fn take_query(&mut self, call: u64) -> Option<Vec<u64>> {
+    fn take_query(&mut self, call: u64) -> Option<Query> {
         let mut out = None;
         let mut old = Vec::new();
         old.append(&mut self.queries);
         for query in old {
             if query.call == call {
-                out = Some(query.distances);
+                out = Some(query);
             } else {
                 self.queries.push(query);
             }
@@ -344,6 +447,7 @@ impl Discovery {
                 let Some((record, endpoint, distances)) = lookup.next() else {
                     break;
                 };
+                let endpoint = self.best_endpoint(now, &record, &endpoint);
                 let call = if self.silent.has(now, &endpoint) {
                     None
                 } else {
@@ -378,7 +482,8 @@ impl Discovery {
                     self.silent.answered(&peer.endpoint);
                     // Its own record has to say where it is, since that is what others
                     // would hear.
-                    if endpoint_of(&record, self.settings.family) == Some(peer.endpoint) {
+                    let (four, six) = endpoints_of(&record, self.settings.family);
+                    if four == Some(peer.endpoint) || six == Some(peer.endpoint) {
                         self.add(now, &record, &peer.endpoint);
                     }
                 }
@@ -439,12 +544,11 @@ impl Discovery {
         }
     }
 
-    /// Asks a node for its record if it has a newer one than the table.
+    /// Asks a node for its record if it has a newer one than the table. It may call from
+    /// its other endpoint, so it is asked where it is now.
     fn compare(&mut self, now: u64, peer: &Peer, sequence: u64) {
         let record = match self.table.get(&peer.id) {
-            Some(node) if node.record.sequence() < sequence && node.endpoint == peer.endpoint => {
-                node.record.clone()
-            }
+            Some(node) if node.record.sequence() < sequence => node.record.clone(),
             _ => return,
         };
         self.query(now, &record, &peer.endpoint, vec![0]);
@@ -501,7 +605,8 @@ impl Discovery {
             Some(node) => node.checks > 0,
             None => true,
         };
-        self.table.answered(&peer.id, &peer.endpoint, now);
+        let is_pong = matches!(message, Message::Pong { .. });
+        self.table.answered(&peer.id, &peer.endpoint, is_pong, now);
         self.silent.answered(&peer.endpoint);
         if !was_checked {
             if let Some(node) = self.table.get(&peer.id) {
@@ -521,8 +626,11 @@ impl Discovery {
                 self.compare(now, peer, sequence);
             }
             Message::Nodes { records, .. } => {
-                let distances = self.take_query(call).unwrap_or_default();
-                let nodes = self.read_records(peer, &distances, &records);
+                let distances = match self.take_query(call) {
+                    Some(query) => query.distances,
+                    None => Vec::new(),
+                };
+                let nodes = self.read_records(now, peer, &distances, &records);
                 for (record, endpoint) in &nodes {
                     // The table would check it at once.
                     if !self.silent.has(now, endpoint) {
@@ -541,7 +649,12 @@ impl Discovery {
                 }
             }
             Message::TalkResponse { response, .. } => {
-                self.end_talk(call, Some(response));
+                if let Some(talk) = self.take_talk(call) {
+                    self.found.push(Found::TalkResponse {
+                        number: talk.number,
+                        response: Some(response),
+                    });
+                }
             }
             _ => {}
         }
@@ -551,6 +664,7 @@ impl Discovery {
     /// that the answering node may name.
     fn read_records(
         &mut self,
+        now: u64,
         peer: &Peer,
         distances: &[u64],
         records: &[Vec<u8>],
@@ -567,12 +681,15 @@ impl Discovery {
             if !distances.contains(&(distance(&peer.id, &id) as u64)) {
                 continue;
             }
-            let Some(endpoint) = endpoint_of(&record, self.settings.family) else {
+            let (four, six) = endpoints_of(&record, self.settings.family);
+            let first = match named(&peer.endpoint, four) {
+                Some(four) => Some(four),
+                None => named(&peer.endpoint, six),
+            };
+            let Some(first) = first else {
                 continue;
             };
-            if endpoint.port <= LOWEST_PORT || !peer.endpoint.address.may_name(&endpoint.address) {
-                continue;
-            }
+            let endpoint = self.best_endpoint(now, &record, &first);
             let mut is_new = true;
             for (other, _) in &out {
                 if *other.id() == id {
@@ -606,20 +723,62 @@ impl Discovery {
 
     fn failed(&mut self, now: u64, call: u64, peer: &Peer) {
         self.silent.failed(now, &peer.endpoint);
-        let is_there = match self.table.get(&peer.id) {
-            Some(node) => node.endpoint == peer.endpoint,
-            None => false,
-        };
-        if is_there {
-            self.table.failed(&peer.id, now);
-        }
-        if self.take_query(call).is_some() {
+        self.note_failure(now, peer);
+        if let Some(query) = self.take_query(call) {
+            let ask = Ask::FindNode {
+                distances: query.distances.clone(),
+            };
+            let next = self.ask_elsewhere(now, &query.record, query.other, ask);
+            if let Some(next) = next {
+                self.queries.push(Query {
+                    call: next,
+                    distances: query.distances,
+                    record: query.record,
+                    other: None,
+                });
+            }
             for lookup in self.lookups.iter_mut() {
-                lookup.ended(call, false);
+                match next {
+                    Some(next) => lookup.moved(call, next),
+                    None => {
+                        lookup.ended(call, false);
+                    }
+                }
             }
             return;
         }
-        self.end_talk(call, None);
+        if let Some(talk) = self.take_talk(call) {
+            match self.ask_elsewhere(now, &talk.record, talk.other, talk.ask.clone()) {
+                Some(next) => self.talks.push(Talk {
+                    number: talk.number,
+                    call: next,
+                    ask: talk.ask,
+                    record: talk.record,
+                    other: None,
+                }),
+                None => self.found.push(Found::TalkResponse {
+                    number: talk.number,
+                    response: None,
+                }),
+            }
+        }
+    }
+
+    /// Has the table ask a node at its other endpoint, or count the failure if it has none.
+    fn note_failure(&mut self, now: u64, peer: &Peer) {
+        let other = match self.table.get(&peer.id) {
+            Some(node) if node.endpoint == peer.endpoint => {
+                self.awake_other(now, &node.record, &node.endpoint)
+            }
+            _ => return,
+        };
+        let has_moved = match other {
+            Some(other) => self.table.move_to(&peer.id, &other, now),
+            None => false,
+        };
+        if !has_moved {
+            self.table.failed(&peer.id, now);
+        }
     }
 
     /// Counts what a node says of the local address, and changes the record if enough
