@@ -223,16 +223,6 @@ fn forged_packets() {
         a.work(0);
         b.work(0);
         for (_, packet) in a.sessions.take_packets() {
-            // Every changed handshake is refused, and the real one still works.
-            let decoded = Packet::decode(b.sessions.record().id(), &packet).unwrap();
-            if matches!(decoded.kind, Kind::Handshake { .. }) {
-                for at in (0..packet.len()).step_by(7) {
-                    let mut bad = packet.clone();
-                    bad[at] ^= 4;
-                    b.sessions.receive(0, &a.endpoint, &bad);
-                }
-                assert_eq!(b.sessions.count().0, 0);
-            }
             b.sessions.receive(0, &a.endpoint, &packet);
             seen.push(packet);
         }
@@ -288,15 +278,85 @@ fn forged_packets() {
     assert!(answered(&a, call));
 }
 
+/// Every changed handshake is refused. If the other side took it for the real one, that comes
+/// too late, but then the request is sent once more.
+#[test]
+fn changed_handshakes() {
+    let mut spoiled = 0;
+    for at in 0..usize::MAX {
+        let (mut a, mut b) = (side(1), side(2));
+        let call = ask(&mut a, &b, 0, Ask::Ping).unwrap();
+        for (_, packet) in a.sessions.take_packets() {
+            b.sessions.receive(0, &a.endpoint, &packet);
+        }
+        b.work(0);
+        for (_, packet) in b.sessions.take_packets() {
+            a.sessions.receive(0, &b.endpoint, &packet);
+        }
+        let (_, packet) = a.sessions.take_packets().pop().unwrap();
+        let decoded = Packet::decode(b.sessions.record().id(), &packet).unwrap();
+        assert!(matches!(decoded.kind, Kind::Handshake { .. }));
+        let mut bad = packet.clone();
+        let Some(byte) = bad.get_mut(7 * at) else {
+            break;
+        };
+        *byte ^= 4;
+        b.sessions.receive(0, &a.endpoint, &bad);
+        assert_eq!(b.sessions.count().0, 0);
+        b.sessions.receive(0, &a.endpoint, &packet);
+        if b.sessions.count().0 == 0 {
+            spoiled += 1;
+            exchange(&mut a, &mut b, 0, &mut |_| false);
+            assert!(!answered(&a, call));
+            a.sessions.tick(TIMEOUT);
+        }
+        exchange(&mut a, &mut b, TIMEOUT, &mut |_| false);
+        assert!(answered(&a, call), "byte {}", 7 * at);
+    }
+    assert!(spoiled > 30, "{spoiled}");
+}
+
+/// Each address has room for as many as the rate allows, and all have some together.
+#[test]
+fn limits_for_addresses() {
+    let each = Rate {
+        burst: 3,
+        pause: 10,
+    };
+    let all = Rate { burst: 5, pause: 1 };
+    let mut limits = Limits::new(&[1; 32], each, all);
+    let address = |number| Address::V4([10, 0, 0, number]);
+    let mut count = |now, number| {
+        let mut count = 0;
+        while limits.takes(now, &address(number)) {
+            count += 1;
+        }
+        count
+    };
+    assert_eq!((count(1000, 1), count(1000, 1)), (3, 0));
+    // Nobody else gets more than is left of what all have.
+    assert_eq!((count(1000, 2), count(1000, 3)), (2, 0));
+    assert_eq!((count(1009, 1), count(1010, 1), count(1025, 1)), (0, 1, 1));
+    assert_eq!((count(1030, 1), count(2000, 1)), (1, 3));
+    // The clock was set back.
+    assert_eq!((count(500, 1), count(500, 1)), (3, 0));
+    assert_eq!(count(510, 1), 1);
+}
+
 /// Neither sessions nor challenges grow without end.
 #[test]
 fn many_strangers() {
     let mut b = side(2);
     let record = b.sessions.record().clone();
+    // Each has an address of its own, and there is time for all of them.
+    let place = |i: u32| {
+        let [_, _, high, low] = i.to_be_bytes();
+        Address::V4([10, 1, high, low])
+    };
     for i in 0..1200u32 {
         let mut a = side(1);
-        a.endpoint.port = 1000 + i as u16;
-        let now = i as u64;
+        a.endpoint.address = place(i);
+        let now = 10 * i as u64;
         ask(&mut a, &b, now, Ask::Ping).unwrap();
         let mut packets = a.sessions.take_packets();
         for _ in 0..2 {
@@ -315,14 +375,15 @@ fn many_strangers() {
     let mut questions = 0;
     for i in 0..1000u32 {
         let mut a = side(1);
-        a.endpoint.port = 10000 + i as u16;
+        a.endpoint.address = place(i);
+        a.endpoint.port = 10000;
         a.sessions
-            .call(5000, &record, &b.endpoint, Ask::Ping)
+            .call(20_000, &record, &b.endpoint, Ask::Ping)
             .unwrap();
         for (_, packet) in a.sessions.take_packets() {
-            b.sessions.receive(5000, &a.endpoint, &packet);
+            b.sessions.receive(20_000, &a.endpoint, &packet);
         }
-        b.work(5000);
+        b.work(20_000);
         questions += b.sessions.take_packets().len();
     }
     assert_eq!(questions, MOST_CHALLENGES);

@@ -555,8 +555,9 @@ fn the_address_that_others_see() {
 fn noise() {
     let mut node = single(Vec::new());
     let mut noise = Noise(7);
-    let from = endpoint(9);
     for i in 0..5000u64 {
+        // One address alone would soon have no room.
+        let from = endpoint(1 + i as usize % 200);
         let length = noise.next() as usize % 1300;
         let mut bytes: Vec<u8> = (0..length).map(|_| noise.next() as u8).collect();
         if i % 2 == 0 && length >= 63 {

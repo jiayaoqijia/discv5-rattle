@@ -5,12 +5,16 @@
 // time in milliseconds, and takes out what is to be sent and what happened.
 
 mod calls;
+mod limits;
 mod random;
 mod sessions;
 
 pub use calls::{MOST_CALLS_PER_PEER, TIMEOUT};
+pub use limits::{Limits, Rate};
 pub use random::Random;
-pub use sessions::{Ask, Event, MOST_CHALLENGES, MOST_SESSIONS, Peer, Sessions};
+pub use sessions::{
+    Ask, Event, HANDSHAKES, MOST_CHALLENGES, MOST_SESSIONS, PACKETS, Peer, Sessions,
+};
 
 #[cfg(test)]
 mod tests;
